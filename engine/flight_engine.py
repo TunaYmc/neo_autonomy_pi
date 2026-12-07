@@ -136,6 +136,7 @@ class FlightEngine:
         self._safe_mode_enabled: bool = self.config.safe_mode_enabled_default
         self._is_tracking: bool = False
         self._scrcpy_started: bool = False
+        self._next_scrcpy_retry_ts: float = 0.0
         self._loading_profile: bool = False
         self._calibrating_side: Optional[str] = None
         self._joystick_center: Optional[Tuple[float, float]] = None
@@ -1525,10 +1526,20 @@ class FlightEngine:
 
         if not phone_ok and self._scrcpy_started and not is_demo:
             self._scrcpy_started = False
+            self._next_scrcpy_retry_ts = 0.0
             self.frame_source.stop()
         elif phone_ok and not self._scrcpy_started and not is_demo:
-            self._scrcpy_started = True
-            self.frame_source.start()
+            now_retry = time.monotonic()
+            if now_retry >= self._next_scrcpy_retry_ts:
+                started = bool(self.frame_source.start())
+                if started:
+                    self._scrcpy_started = True
+                    self._next_scrcpy_retry_ts = 0.0
+                else:
+                    self._next_scrcpy_retry_ts = now_retry + 2.5
+                    src_err = getattr(self.frame_source, "last_error", "")
+                    if src_err:
+                        self._latest_alert = Alert("warning", "Video Akışı Bekleniyor", src_err)
 
         if self._step == 1 and (is_demo or phone_ok):
             self._set_step(3 if self._joystick_center is not None else 2)

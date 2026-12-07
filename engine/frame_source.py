@@ -6,6 +6,7 @@ import random
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from typing import Any, Callable, Optional, Protocol, Tuple
@@ -275,7 +276,7 @@ class DirectStreamSource:
         self._fwd_port = port
 
         bps = self._parse_bitrate_bps(self._bitrate)
-        cmd = [
+        base_cmd = [
             *adb_prefix,
             "shell",
             "CLASSPATH=/data/local/tmp/scrcpy-video-server.jar",
@@ -289,7 +290,6 @@ class DirectStreamSource:
             "audio=false",
             "control=false",
             "video_codec=h264",
-            "video_codec_options=i-frame-interval=2,repeat-previous-frame-after=200000",
             f"max_size={self._max_size}",
             f"max_fps={self._max_fps}",
             f"video_bit_rate={bps}",
@@ -299,38 +299,52 @@ class DirectStreamSource:
             "send_dummy_byte=true",
             "cleanup=false",
         ]
-        self._proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            creationflags=_win_no_window_flags(),
-        )
+        attempts = [
+            [*base_cmd, "video_codec_options=i-frame-interval=2,repeat-previous-frame-after=200000"],
+            base_cmd,
+        ]
+        for idx, cmd in enumerate(attempts):
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=_win_no_window_flags(),
+            )
 
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and not self._stop_event.is_set():
-            if self._proc.poll() is not None:
-                err = ""
-                if self._proc.stderr is not None:
-                    try:
-                        err = self._proc.stderr.read().decode("utf-8", errors="replace").strip()
-                    except Exception:
-                        pass
-                self.last_error = f"scrcpy-server erken kapandı: {err}"
-                return None
-            try:
-                cand = socket.create_connection(("127.0.0.1", port), timeout=0.5)
-                dummy = cand.recv(1)
-                if len(dummy) == 1:
-                    cand.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    cand.settimeout(0.5)
-                    self._sock = cand
-                    return cand
-                cand.close()
-            except OSError:
-                time.sleep(0.05)
+            deadline = time.monotonic() + 6.0
+            early_exit = False
+            while time.monotonic() < deadline and not self._stop_event.is_set():
+                if self._proc.poll() is not None:
+                    err = ""
+                    if self._proc.stderr is not None:
+                        try:
+                            err = self._proc.stderr.read().decode("utf-8", errors="replace").strip()
+                        except Exception:
+                            pass
+                    self.last_error = f"scrcpy-server erken kapandı: {err}"
+                    early_exit = True
+                    break
+                try:
+                    cand = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+                    dummy = cand.recv(1)
+                    if len(dummy) == 1:
+                        cand.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        cand.settimeout(0.5)
+                        self._sock = cand
+                        return cand
+                    cand.close()
+                except OSError:
+                    time.sleep(0.05)
 
-        self.last_error = "scrcpy-server video soketi zaman aşımına uğradı."
+            if early_exit and idx == 0 and not self._stop_event.is_set():
+                print("[FRAME-SRC] video_codec_options ile başlatılamadı; varsayılan kodlayıcı ayarlarıyla yeniden deneniyor.")
+                self._proc = None
+                continue
+            if not early_exit:
+                self.last_error = "scrcpy-server video soketi zaman aşımına uğradı."
+            break
+
         return None
 
     def _cleanup_transport(self) -> None:
@@ -492,6 +506,7 @@ class DirectStreamSource:
             self.last_error = f"Video bağlantısı kurulamadı: {exc}"
             sock = None
         if sock is None:
+            print(f"[FRAME-SRC-ERR] Doğrudan video akışı başlatılamadı: {self.last_error}", file=sys.stderr)
             self._cleanup_transport()
             return False
 
