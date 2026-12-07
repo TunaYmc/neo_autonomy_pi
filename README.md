@@ -2,7 +2,7 @@
 
 **DJI Neo** dronunu **Raspberry Pi 4 Model B (4 GB RAM / Raspberry Pi OS Lite 64-bit `aarch64`)** üzerinden, **DJI Fly** uygulaması kurulu ve **USB Hata Ayıklama** açık bir **Android telefon** aracılığıyla otonom takibe (`FOLLOW`, `CIRCLE`, `MANUAL`, `HOVER`) geçiren ekransız (*headless*) web komuta merkezidir.
 
-> Bu depo yalnızca **Raspberry Pi OS Lite 64-bit** (ve test amaçlı Debian/Ubuntu Linux) için hazırlanmıştır. Masaüstü `PySide6` arayüzü (`main.py`, `ui/`) ve `RTH` / `yolov8n-pose` bu sürümde yer almaz.
+> Bu depo yalnızca **Raspberry Pi 4 Model B (Raspberry Pi OS Lite 64-bit `aarch64`)** için hazırlanmıştır. Masaüstü arayüzü ve `RTH` / `yolov8n-pose` bu sürümde yer almaz.
 
 ---
 

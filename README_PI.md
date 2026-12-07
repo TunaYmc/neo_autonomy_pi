@@ -1,13 +1,13 @@
 # Neo Autonomy Pi (`neo_autonomy_pi`)
 
-**Raspberry Pi 4 Model B (4 GB RAM / Raspberry Pi OS Lite 64-bit `aarch64`)** ve Debian/Ubuntu Linux için optimize edilmiş ekransız (*headless*) DJI Neo otonom takip sunucusudur.
+**Raspberry Pi 4 Model B (4 GB RAM / Raspberry Pi OS Lite 64-bit `aarch64`)** için optimize edilmiş ekransız (*headless*) DJI Neo otonom takip sunucusudur.
 
-## PC Sürümünden Farkları
-- **YOLOv8n NCNN (4 CPU Thread, `imgsz=320`):** CUDA/MPS olmadan CPU üzerinde çıkarım; performans gerçek Pi'de ölçülmelidir; `.pt` dosyası varsa ilk açılışta/kurulumda NCNN'e otomatik dönüştürülüp `gc.collect()` ile bellek temizlenir.
+## Raspberry Pi Mimarisi ve Özellikler
+- **YOLOv8n NCNN (4 CPU Thread, `imgsz=320`):** CPU üzerinde NCNN çıkarımı; `.pt` dosyası varsa ilk açılışta/kurulumda NCNN'e otomatik dönüştürülüp `gc.collect()` ile bellek temizlenir.
 - **Stale Frame Drop:** Çıkarım süresi döngüyü aşarsa eski kareler biriktirilmez, yalnızca en güncel kare işlenir.
-- **Hafif Bağımlılıklar (`requirements-pi.txt`):** Masaüstü `PySide6` (`main.py`, `ui/`) ve `pygame` GUI zorunluluğu kaldırıldı. `evdev`/`pygame` yoksa sistem uyarı verip kolsuz modda çalışmaya devam eder.
-- **RTH / Pose Devre Dışı:** `enable_pose_model=False` ve `rth_enabled=False` ile `yolov8n-pose` yüklenmez; RAM kullanımı gerçek Pi üzerinde ölçülmelidir.
-- **Headless + Kalıcı Servis (`--headless --service`):** `0.0.0.0:8000` üzerinden LAN'daki telefon/PC tarayıcısından erişilir. Tarayıcı sekmesi kapandığında drone takip durdurulur ve joystick bırakma komutu denenir, ancak sunucu yeniden bağlanmaya hazır şekilde çalışmaya devam eder.
+- **Hafif Bağımlılıklar (`requirements-pi.txt`):** Masaüstü GUI zorunluluğu yoktur. `evdev`/`pygame` yoksa sistem uyarı verip kolsuz modda çalışmaya devam eder.
+- **RTH / Pose Devre Dışı:** `enable_pose_model=False` ve `rth_enabled=False` ile `yolov8n-pose` yüklenmez.
+- **Headless + Kalıcı Servis (`--headless --service`):** `0.0.0.0:8000` üzerinden LAN'daki telefon/tarayıcıdan erişilir. Tarayıcı sekmesi kapandığında drone takip durdurulur ve joystick bırakma komutu denenir, ancak sunucu yeniden bağlanmaya hazır şekilde çalışmaya devam eder.
 
 ---
 
