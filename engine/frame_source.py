@@ -172,6 +172,7 @@ class DirectStreamSource:
         self._first_frame_event = threading.Event()
         self.last_error: str = ""
         self.diagnostic_event = None
+        self._skip_codec_options: bool = False
 
     @property
     def is_demo_mode(self) -> bool:
@@ -299,10 +300,14 @@ class DirectStreamSource:
             "send_dummy_byte=true",
             "cleanup=false",
         ]
-        attempts = [
-            [*base_cmd, "video_codec_options=i-frame-interval=2,repeat-previous-frame-after=200000"],
-            base_cmd,
-        ]
+        attempts = (
+            [base_cmd]
+            if self._skip_codec_options
+            else [
+                [*base_cmd, "video_codec_options=i-frame-interval=2,repeat-previous-frame-after=200000"],
+                base_cmd,
+            ]
+        )
         for idx, cmd in enumerate(attempts):
             self._proc = subprocess.Popen(
                 cmd,
@@ -337,8 +342,9 @@ class DirectStreamSource:
                 except OSError:
                     time.sleep(0.05)
 
-            if early_exit and idx == 0 and not self._stop_event.is_set():
+            if early_exit and idx == 0 and not self._skip_codec_options and not self._stop_event.is_set():
                 print("[FRAME-SRC] video_codec_options ile başlatılamadı; varsayılan kodlayıcı ayarlarıyla yeniden deneniyor.")
+                self._skip_codec_options = True
                 self._proc = None
                 continue
             if not early_exit:
@@ -346,6 +352,21 @@ class DirectStreamSource:
             break
 
         return None
+
+    def _read_proc_stderr(self) -> str:
+        proc = self._proc
+        if proc is None or proc.stderr is None:
+            return ""
+        try:
+            proc.wait(timeout=0.3)
+        except Exception:
+            pass
+        try:
+            if proc.poll() is not None:
+                return proc.stderr.read().decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        return ""
 
     def _cleanup_transport(self) -> None:
         if self._sock is not None:
@@ -454,7 +475,14 @@ class DirectStreamSource:
                 try:
                     data = sock.recv(16384)
                     if not data:
-                        self.last_error = "Video bağlantısı kapandı."
+                        err_txt = self._read_proc_stderr() if not synced else ""
+                        if err_txt:
+                            self.last_error = f"Video bağlantısı kapandı: {err_txt}"
+                            print(f"[FRAME-SRC-ERR] {self.last_error}", file=sys.stderr)
+                        else:
+                            self.last_error = "Video bağlantısı kapandı."
+                        if not synced and not self._skip_codec_options:
+                            self._skip_codec_options = True
                         self._dropped_frames += 1
                         break
                     if not synced:

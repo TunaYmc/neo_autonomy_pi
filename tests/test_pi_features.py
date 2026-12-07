@@ -184,6 +184,37 @@ class TestScrcpyStreamResilience(unittest.TestCase):
         self.assertTrue(any("video_codec_options=" in arg for arg in cmds[0]))
         self.assertFalse(any("video_codec_options=" in arg for arg in cmds[1]))
 
+    def test_decode_loop_captures_stderr_and_skips_codec_options_on_immediate_eof(self) -> None:
+        from engine.frame_source import DirectStreamSource
+
+        src = DirectStreamSource(av_module=types.SimpleNamespace(
+            codec=types.SimpleNamespace(
+                CodecContext=types.SimpleNamespace(
+                    create=lambda *_a: types.SimpleNamespace(thread_type=None, thread_count=1, flags=0)
+                ),
+                context=types.SimpleNamespace(Flags=types.SimpleNamespace(LOW_DELAY=0)),
+            )
+        ))
+        src._proc = types.SimpleNamespace(  # type: ignore[assignment]
+            stderr=types.SimpleNamespace(read=lambda: b"ERROR: MediaCodec configure failed"),
+            wait=lambda timeout=0.3: 1,
+            poll=lambda: 1,
+            terminate=lambda: None,
+        )
+        fake_sock = types.SimpleNamespace(
+            recv=lambda _n: b"",
+            close=lambda: None,
+        )
+        diag_events: list[tuple[str, dict]] = []
+        src.diagnostic_event = lambda ev, **kw: (diag_events.append((ev, kw)), src._stop_event.set())
+
+        src._decode_loop(fake_sock)  # type: ignore[arg-type]
+
+        self.assertTrue(src._skip_codec_options)
+        self.assertIn("MediaCodec configure failed", src.last_error)
+        self.assertEqual(diag_events[0][0], "video_disconnected")
+        self.assertIn("MediaCodec configure failed", diag_events[0][1]["reason"])
+
     def test_flight_engine_retries_frame_source_when_start_returns_false(self) -> None:
         from core.health_guard import Alert
         from engine.flight_engine import FlightEngine
