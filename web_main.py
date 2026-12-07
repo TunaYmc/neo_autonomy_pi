@@ -342,10 +342,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 1
 
         lan_ip = _detect_lan_ip() if allow_lan else bind_host
+        local_url = f"http://127.0.0.1:{port}/?token={token}"
         launch_url = f"http://{lan_ip}:{port}/?token={token}"
         if not no_browser:
-            _launch_browser(f"http://127.0.0.1:{port}/?token={token}", root_dir / ".web_profile", mode=cli_args.browser)
-        # The access URL contains a secret. Keep it out of terminal/systemd logs.
+            _launch_browser(local_url, root_dir / ".web_profile", mode=cli_args.browser)
         access_path = root_dir / ".neo_access_url"
         try:
             flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
@@ -356,9 +356,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                 os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as access_file:
                 access_file.write(launch_url + "\n")
-            print(f"[WEB] Arayüz hazır. Erişim adresi korumalı dosyada: {access_path}")
         except OSError as exc:
             print(f"[WEB-ERR] Erişim dosyası yazılamadı: {exc}", file=sys.stderr)
+        print(f"[WEB] Arayüz hazır (LAN):   {launch_url}")
+        if allow_lan:
+            print(f"[WEB] Yerel erişim:        {local_url}")
         if cli_args.service:
             print("[WEB] Kalıcı servis modu aktif: sekme kapanınca takip durdurulur ve joystick bırakma denenir.")
         else:

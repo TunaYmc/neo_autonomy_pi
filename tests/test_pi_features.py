@@ -231,5 +231,39 @@ class TestScrcpyStreamResilience(unittest.TestCase):
             eng.shutdown()
 
 
+class TestTokenAuthUX(unittest.TestCase):
+    def test_token_whitespace_trim_and_html_login_form(self) -> None:
+        from fastapi.testclient import TestClient  # type: ignore
+        from server.app import create_app
+
+        fake_engine = types.SimpleNamespace(
+            add_event_listener=lambda _cb: None,
+            add_ack_listener=lambda _cb: None,
+            get_latest_raw_frame=lambda: (None, 0, 0.0),
+            on_controller_connected=lambda: None,
+            on_controller_reconnected=lambda: None,
+            on_controller_disconnected=lambda: None,
+        )
+        app = create_app(
+            fake_engine,  # type: ignore[arg-type]
+            port=8000,
+            session_token="secret123",
+            allow_lan=True,
+        )
+        client = TestClient(app)
+
+        # Browser without token gets 401 HTML token form instead of raw JSON
+        r_html = client.get("/", headers={"Accept": "text/html"})
+        self.assertEqual(r_html.status_code, 401)
+        self.assertIn("<form", r_html.text)
+
+        # Token with accidental whitespace works and sets SameSite=lax cookie
+        r_tok = client.get("/?token=%20secret123%20", follow_redirects=False)
+        self.assertEqual(r_tok.status_code, 302)
+        set_cookie = r_tok.headers.get("set-cookie", "").lower()
+        self.assertIn("neo_session=secret123", set_cookie)
+        self.assertIn("samesite=lax", set_cookie)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -188,19 +188,35 @@ def create_app(
     @app.get("/")
     async def get_index(request: Request, token: Optional[str] = None):
         if token is not None:
-            if not verify_token(token, session_token):
+            clean_token = token.strip()
+            if not verify_token(clean_token, session_token):
                 raise HTTPException(status_code=401, detail="invalid_token")
             resp = RedirectResponse(url="/", status_code=302)
             resp.set_cookie(
                 key=SESSION_COOKIE_NAME,
                 value=session_token,
                 httponly=True,
-                samesite="strict",
+                samesite="lax",
                 path="/",
             )
             return resp
 
-        _require_cookie(request)
+        cookie = request.cookies.get(SESSION_COOKIE_NAME)
+        if not verify_token(cookie, session_token):
+            accept = request.headers.get("accept", "")
+            if "text/html" in accept.lower():
+                return HTMLResponse(
+                    "<!doctype html><html><head><meta charset='utf-8'>"
+                    "<title>Neo Autonomy — Token Girişi</title></head>"
+                    "<body><h2>Neo Autonomy Erişim Tokenı</h2>"
+                    "<form method='get' action='/'>"
+                    "<input type='password' name='token' placeholder='Token girin' autofocus required>"
+                    "<button type='submit'>Bağlan</button>"
+                    "</form></body></html>",
+                    status_code=401,
+                )
+            raise HTTPException(status_code=401, detail="unauthorized")
+
         idx = static_root / "index.html"
         if idx.is_file():
             return FileResponse(str(idx), media_type="text/html; charset=utf-8")

@@ -175,7 +175,7 @@ class TestWebServer(unittest.TestCase):
             self.assertEqual(err.code, 302)
             sc = err.headers.get("Set-Cookie", "")
             self.assertIn("HttpOnly", sc)
-            self.assertIn("SameSite=strict", sc)
+            self.assertIn("SameSite=lax", sc)
             return sc.split(";")[0]
         self.fail("Expected 302 redirect")
         return ""
