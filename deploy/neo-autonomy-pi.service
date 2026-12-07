@@ -1,0 +1,20 @@
+[Unit]
+Description=Neo Autonomy Pi — Headless Autonomous Drone Tracker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/neo_autonomy_pi
+Environment=OMP_NUM_THREADS=4
+Environment=OPENBLAS_NUM_THREADS=4
+Environment=NEO_INFERENCE_IMGSZ=320
+# Istege bagli sabit LAN erisim tokeni:
+# Environment=NEO_WEB_TOKEN=degistirin_guclu_token
+ExecStart=/home/pi/neo_autonomy_pi/venv/bin/python /home/pi/neo_autonomy_pi/web_main.py --headless --service --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

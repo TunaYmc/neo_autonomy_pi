@@ -1,0 +1,12 @@
+# Raspberry Pi 4B (Raspberry Pi OS Lite 64-bit / Debian) headless dependencies
+# No PySide6, no pygame, no mss, no pyobjc GUI requirements.
+ultralytics>=8.1.0
+ncnn>=1.0.20240410
+opencv-python-headless>=4.9.0
+numpy>=1.26.0
+lap>=0.5.12
+fastapi>=0.110.0
+uvicorn>=0.27.0
+websockets>=12.0
+av>=12.0.0
+python-multipart>=0.0.9

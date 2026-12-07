@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DJI Neo Autonomy</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <div id="versionBanner" class="banner-crit" hidden>
+    Arayüz ile sunucu protokol sürümü uyuşmuyor — lütfen sayfayı yenileyin.
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="brand">DJI Neo Autonomy</span>
+      <span id="connBadge" class="badge badge-warn">Yeniden bağlanıyor</span>
+      <span id="staleBadge" class="badge badge-warn" hidden>Kare Bayat</span>
+    </div>
+    <div class="topbar-metrics mono tabular-nums">
+      <span id="topFps">0.0 FPS</span>
+      <span class="sep">•</span>
+      <span>Algılama: <strong id="topInfMs">0 ms</strong></span>
+      <span class="sep">•</span>
+      <span>Kare Yaşı: <strong id="topFrameAge">0 ms</strong></span>
+      <span class="sep">•</span>
+      <span>WS: <strong id="topRtt">0 ms</strong></span>
+    </div>
+    <div class="topbar-actions">
+      <input id="demoFileInput" type="file" accept=".mp4,.mov,.avi,.png,.jpg,.jpeg,.webp,.bmp" hidden />
+      <button id="btnDemo" type="button" class="btn btn-icon">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="3" width="9.5" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M11 6.5L14.5 4.5V11.5L11 9.5V6.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        <span>Demo Video / Görsel</span>
+      </button>
+      <button id="btnSettings" type="button" class="btn btn-icon">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.8V3.2M8 12.8V14.2M1.8 8H3.2M12.8 8H14.2M3.6 3.6L4.6 4.6M11.4 11.4L12.4 12.4M12.4 3.6L11.4 4.6M4.6 11.4L3.6 12.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <span>Ayarlar</span>
+      </button>
+      <button id="btnDiag" type="button" class="btn btn-icon">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 8.5H4.8L6.5 4.2L9.2 11.8L11.1 7.5H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Tanılama</span>
+      </button>
+      <button id="btnShutdown" type="button" class="btn btn-danger-outline btn-icon">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2V7.6M4.6 4.2A5.2 5.2 0 1 0 11.4 4.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <span>Kapat</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section id="videoPane" class="video-pane">
+      <div id="videoStage" class="video-stage">
+        <img id="liveFeed" src="/video" alt="Canlı Kamera Görüntüsü" draggable="false" />
+        <canvas id="hudCanvas"></canvas>
+      </div>
+    </section>
+
+    <aside class="side-pane">
+      <div class="side-scroll">
+        <!-- 1. Durum & Telemetri Kartı -->
+        <section class="card">
+          <div class="dots-row">
+            <span class="dot-item"><span id="dotPhone" class="dot dot-err"></span><span>Telefon</span></span>
+            <span class="dot-item"><span id="dotDs" class="dot dot-muted"></span><span>DualSense</span></span>
+            <span class="dot-item"><span id="dotLand" class="dot dot-warn"></span><span>Yatay</span></span>
+            <span class="dot-item"><span id="dotGpu" class="dot dot-warn"></span><span id="lblGpu">CPU</span></span>
+            <span class="dot-item"><span id="dotDual" class="dot dot-muted"></span><span id="lblDual">Tek Joy.</span></span>
+          </div>
+          <div id="alertBox" class="alert-box alert-warning">
+            <strong id="alertTitle">Görüntü Bekleniyor</strong>
+            <span id="alertMsg">Akış henüz başlamadı.</span>
+          </div>
+          <div id="dsTelemetry" class="mono muted-line">DS4/DS5: L(+0.00, +0.00) R(+0.00, +0.00)</div>
+          <div id="estopLatchNote" class="latch-note" hidden>Acil durdurma kilidi aktif</div>
+        </section>
+
+        <!-- 2. Adımlayıcı & Takip Kartı -->
+        <section class="card">
+          <div class="stepper-row">
+            <span id="stepPill1" class="step-pill step-active">1 Bağlantı</span>
+            <span id="stepPill2" class="step-pill">2 Kalibre</span>
+            <span id="stepPill3" class="step-pill">3 Hedef</span>
+            <span id="stepPill4" class="step-pill">4 Uçuş</span>
+          </div>
+          <p id="stepText" class="step-desc">Nothing Phone 3'ü bağlayın (DualSense opsiyonel).</p>
+          <div class="btn-row">
+            <button id="btnRecalib" type="button" class="btn">Kalibrasyonu Sıfırla</button>
+            <button id="btnTrack" type="button" class="btn btn-primary" disabled>Takibi Başlat</button>
+          </div>
+        </section>
+
+        <!-- 3. Uçuş Modu, Profil, Mesafe & Hız Kartı -->
+        <section class="card">
+          <div class="card-label">Uçuş Modu</div>
+          <div class="seg-group">
+            <button type="button" class="seg-btn seg-active" data-mode="FOLLOW" aria-pressed="true">Follow</button>
+            <button type="button" class="seg-btn" data-mode="CIRCLE" aria-pressed="false">Circle</button>
+            <button type="button" class="seg-btn" data-mode="MANUAL" aria-pressed="false">Manual</button>
+          </div>
+
+          <div id="orbitBox" class="sub-box" hidden>
+            <div class="card-label">Yörünge Yönü</div>
+            <div class="seg-group">
+              <button id="btnOrbitLeft" type="button" class="seg-btn" aria-pressed="false">↺ Sola</button>
+              <button id="btnOrbitRight" type="button" class="seg-btn seg-active" aria-pressed="true">Sağa ↻</button>
+            </div>
+            <div class="slider-hdr">
+              <span>Yörünge Hızı</span>
+              <span id="lblOrbitSpeed" class="mono">%25</span>
+            </div>
+            <input id="rngOrbitSpeed" type="range" min="0.15" max="0.60" step="0.05" value="0.25" />
+          </div>
+
+          <div class="card-label">Uçuş Karakteri</div>
+          <div class="seg-group">
+            <button type="button" class="seg-btn" data-profile="CINEMATIC">Sinematik</button>
+            <button type="button" class="seg-btn seg-active" data-profile="BALANCED">Dengeli</button>
+            <button type="button" class="seg-btn" data-profile="DYNAMIC">Dinamik</button>
+          </div>
+          <div id="profileDesc" class="muted-line">Günlük takip ve sabit hızlı araçlar için dengeli tepki.</div>
+
+          <div class="slider-hdr">
+            <span>Takip Mesafesi</span>
+            <span id="lblDist" class="mono">Sabit (X)</span>
+          </div>
+          <input id="rngDist" type="range" min="-50" max="50" step="2" value="0" />
+
+          <div class="slider-hdr">
+            <span>Maksimum Hız</span>
+            <span id="lblSpeed" class="mono">%50</span>
+          </div>
+          <input id="rngSpeed" type="range" min="20" max="100" step="5" value="50" />
+          <div id="speedClampNote" class="warn-line" hidden>Safe Mode tavanına (%50) çekildi.</div>
+        </section>
+
+        <!-- 4. Joystick Kalibrasyonu Kartı -->
+        <section class="card">
+          <div class="card-head">
+            <span class="card-label">Joystick Kalibrasyonu</span>
+            <button id="btnAutoCal" type="button" class="btn btn-sm btn-accent">Otomatik Algıla</button>
+          </div>
+          <div id="autoCalNote" class="muted-line" hidden></div>
+          <div class="btn-row">
+            <button id="btnCalLeft" type="button" class="btn">Sol Joystick Merkezi Seç</button>
+            <button id="btnCalRight" type="button" class="btn">Sağ Joystick Merkezi Seç</button>
+          </div>
+          <div id="leftCalHint" class="muted-line" hidden>Sol joystick için çift dokunuş (scrcpy/Demo) gereklidir.</div>
+
+          <div class="rad-row">
+            <span>Sol Çap</span>
+            <div class="rad-ctrls">
+              <button id="btnLeftMinus" type="button" class="btn btn-sm">-</button>
+              <input id="numRadLeft" type="number" min="10" max="500" value="140" class="mono rad-input" />
+              <button id="btnLeftPlus" type="button" class="btn btn-sm">+</button>
+            </div>
+          </div>
+          <div id="leftRingWarn" class="warn-line" hidden>Sol halka kare sınırının dışına taşıyor!</div>
+
+          <div class="rad-row">
+            <span>Sağ Çap</span>
+            <div class="rad-ctrls">
+              <button id="btnRightMinus" type="button" class="btn btn-sm">-</button>
+              <input id="numRadRight" type="number" min="10" max="500" value="140" class="mono rad-input" />
+              <button id="btnRightPlus" type="button" class="btn btn-sm">+</button>
+            </div>
+          </div>
+          <div id="rightRingWarn" class="warn-line" hidden>Sağ halka kare sınırının dışına taşıyor!</div>
+          <div id="radClampNote" class="warn-line" hidden></div>
+
+          <div class="btn-row">
+            <button id="btnBookmark" type="button" class="btn" disabled>Kara Kutu İşareti (G)</button>
+          </div>
+        </section>
+
+        <!-- 5. Hibrit RTH & Pilot Profili Kartı -->
+        <section id="rthCard" class="card">
+          <div class="card-head">
+            <span class="card-label">Hibrit RTH &amp; Pilot Profili</span>
+            <span id="pilotLockBadge" class="badge badge-muted" hidden>HOME LOCKED</span>
+          </div>
+          <button id="btnRthToggle" type="button" class="btn">Hibrit RTH Aktif: KAPALI</button>
+          <div class="btn-row">
+            <button id="btnPilotCapture" type="button" class="btn">Pilot Kayıt Modu</button>
+            <button id="btnPilotSave" type="button" class="btn">Pilotu Kaydet</button>
+            <button id="btnPilotReset" type="button" class="btn btn-sm" title="Pilot Profilini Sıfırla">Sıfırla</button>
+          </div>
+          <div id="pilotColorsRow" class="pilot-colors muted-line">Pilot profili kaydedilmedi</div>
+          <div id="rthLiveStatus" class="rth-status-line mono tabular-nums" hidden></div>
+          <button id="btnRthStart" type="button" class="btn btn-rth" disabled>RTH Başlat (R)</button>
+        </section>
+      </div>
+
+      <!-- Sabit Alt Acil Durdurma Alanı -->
+      <div class="side-footer">
+        <button id="btnEstop" type="button" class="btn btn-estop">Acil Durdur / Hover (Escape)</button>
+        <div class="hw-note">Gerçek acil durdurma: DualSense Daire tuşu</div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Ayarlar Penceresi -->
+  <div id="settingsModal" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <strong>Gelişmiş Uçuş Ayarları</strong>
+        <button id="btnSettingsClose" type="button" class="btn btn-sm">✕</button>
+      </div>
+      <div id="settingsTabs" class="seg-group"></div>
+      <div id="settingsErrors" class="alert-box alert-critical" hidden></div>
+      <div id="settingsBody" class="settings-body"></div>
+      <div class="modal-footer">
+        <button id="btnSettingsReset" type="button" class="btn">Varsayılanlara Dön</button>
+        <button id="btnSettingsApply" type="button" class="btn btn-primary">Uygula</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Gizli Tanılama Çekmecesi -->
+  <div id="diagDrawer" class="diag-drawer" hidden>
+    <div class="modal-header">
+      <strong>Sistem Tanılama (/api/diag)</strong>
+      <button id="btnDiagClose" type="button" class="btn btn-sm">✕</button>
+    </div>
+    <div class="diag-sys-grid mono tabular-nums">
+      <div class="diag-sys-pill"><span>CPU</span><strong id="diagProcCpu">0.0%</strong></div>
+      <div class="diag-sys-pill"><span>Süreç RAM</span><strong id="diagProcRam">0.0 MB</strong></div>
+      <div class="diag-sys-pill"><span>Sistem RAM</span><strong id="diagSysRam">0.0%</strong></div>
+    </div>
+    <pre id="diagJson" class="mono diag-pre">{}</pre>
+  </div>
+
+  <!-- Sunucu Kapanma Kaplaması -->
+  <div id="shutdownOverlay" class="shutdown-overlay" hidden>
+    <div class="shutdown-card">
+      <strong>Oturum Sonlandırıldı</strong>
+      <p>Sunucu kapatıldı, bu sekmeyi kapatabilirsiniz.</p>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

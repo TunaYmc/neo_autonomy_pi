@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <title>Neo Autonomy Web Öz-Test (selftest)</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="brand">Neo Autonomy Web Öz-Test</span>
+      <span id="selftestBadge" class="badge badge-warn">Çalışıyor</span>
+    </div>
+  </header>
+  <main class="side-scroll">
+    <section class="card">
+      <div id="selftestSummary" class="alert-box alert-info">Testler çalıştırılıyor...</div>
+      <ul id="selftestList"></ul>
+      <input id="dummyNumInput" type="number" value="100" hidden />
+      <button id="dummyBtn" type="button" hidden>Dummy</button>
+    </section>
+  </main>
+  <script type="module" src="/static/selftest.js"></script>
+</body>
+</html>

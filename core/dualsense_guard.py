@@ -1,0 +1,410 @@
+"""Main-thread DualSense listener & Mode-2 passthrough via pygame (33 ms ui_timer)."""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from typing import Any, Callable, Optional, Tuple
+
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+
+try:
+    import pygame  # noqa: E402
+except ImportError:
+    pygame = None  # type: ignore[assignment]
+
+try:
+    import evdev  # type: ignore # noqa: E402
+except ImportError:
+    evdev = None  # type: ignore[assignment]
+
+
+class DualSenseGuard:
+    """Polls DualSense on the Main Thread via `poll()` (no background pygame thread)."""
+
+    # Left stick (0, 1) and Right stick (2, 3) on DualSense / SDL2 mapping.
+    _ANALOG_AXES = (0, 1, 2, 3)
+
+    def __init__(
+        self,
+        on_override_triggered: Optional[Callable[[], None]] = None,
+        on_manual_sticks: Optional[Callable[[float, float, float, float, bool], None]] = None,
+        deadzone: float = 0.12,
+        manual_deadzone: float = 0.10,
+        poll_hz: int = 100,  # kept for signature compatibility
+        triangle_button_index: int = 3,
+        bookmark_debounce_sec: float = 0.5,
+        estop_button_index: int = 1,
+        pilot_save_button_index: int = 2,
+        rth_button_index: int = 9,
+        rth_hold_sec: float = 0.80,
+    ) -> None:
+        self._on_override = on_override_triggered
+        self._on_manual_sticks = on_manual_sticks
+        self.deadzone = deadzone
+        self.manual_deadzone = manual_deadzone
+        self.triangle_button_index = triangle_button_index
+        self.bookmark_debounce_sec = bookmark_debounce_sec
+        # SDL2 DualSense mapping: 0=Cross/A, 1=Circle/B, 2=Square/X, 3=Triangle/Y
+        self.estop_button_index = estop_button_index
+        self.pilot_save_button_index = pilot_save_button_index
+        self.rth_button_index = rth_button_index
+        self.rth_hold_sec = max(0.1, float(rth_hold_sec))
+
+        self.joystick: Optional[Any] = None
+        self._evdev_device: Optional[Any] = None
+        self._no_backend_warned: bool = False
+        self._connected: bool = False
+        self._override_latched: bool = False
+        self._override_pending: bool = False
+        self._bookmark_pending: bool = False
+        self._prev_triangle_pressed: bool = False
+        self._last_bookmark_ts: float = 0.0
+        self._estop_pending: bool = False
+        self._prev_estop_pressed: bool = False
+        self._pilot_save_pending: bool = False
+        self._prev_pilot_save_pressed: bool = False
+        self._rth_hold_start_ts: Optional[float] = None
+        self._rth_wait_release: bool = False
+        self._rth_hold_pending: bool = False
+        self._disconnect_pending: bool = False
+        self._autonomous_active: bool = False
+        self._manual_was_active: bool = False
+        self._latest_axes: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+        self._latest_manual_active: bool = False
+        self._poll_counter: int = 0
+        self._lock = threading.Lock()
+
+        self._init_pygame_and_joystick()
+
+    def _init_pygame_and_joystick(self) -> None:
+        """Initialize pygame (or optional evdev fallback) without failing when absent."""
+        if pygame is None:
+            if evdev is not None:
+                try:
+                    for path in evdev.list_devices():
+                        dev = evdev.InputDevice(path)
+                        name_l = (dev.name or "").lower()
+                        if "dualsense" in name_l or "wireless controller" in name_l or "sony" in name_l:
+                            self._evdev_device = dev
+                            with self._lock:
+                                self._connected = True
+                            print(f"[DUALSENSE] evdev ile baglandi: {dev.name}")
+                            return
+                except Exception:
+                    self._evdev_device = None
+            if not self._no_backend_warned:
+                self._no_backend_warned = True
+                print("[DUALSENSE] Uyari: pygame/evdev bulunamadi veya kol yok; kolsuz modda devam ediliyor.")
+            self.joystick = None
+            with self._lock:
+                self._connected = False
+            return
+
+        try:
+            if not os.environ.get("DISPLAY"):
+                os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+                os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+            if not pygame.get_init():
+                pygame.init()
+            if not pygame.joystick.get_init():
+                pygame.joystick.init()
+            if pygame.joystick.get_count() > 0:
+                self.joystick = pygame.joystick.Joystick(0)
+                self.joystick.init()
+                with self._lock:
+                    self._connected = True
+                print("[DUALSENSE] Baglandi")
+        except Exception:
+            self.joystick = None
+            with self._lock:
+                self._connected = False
+
+    def set_override_callback(self, callback: Callable[[], None]) -> None:
+        self._on_override = callback
+
+    def set_manual_sticks_callback(
+        self, callback: Callable[[float, float, float, float, bool], None]
+    ) -> None:
+        self._on_manual_sticks = callback
+
+    def set_autonomous_active(self, active: bool) -> None:
+        with self._lock:
+            self._autonomous_active = active
+            if active:
+                self._manual_was_active = False
+
+    def is_connected(self) -> bool:
+        with self._lock:
+            return self._connected
+
+    def get_latest_sticks(self) -> Tuple[float, float, float, float, bool]:
+        with self._lock:
+            lx, ly, rx, ry = self._latest_axes
+            return (lx, ly, rx, ry, self._latest_manual_active)
+
+    def consume_override_event(self) -> bool:
+        with self._lock:
+            if self._override_pending:
+                self._override_pending = False
+                return True
+            return False
+
+    def process_bookmark_button(
+        self, pressed: bool, now: Optional[float] = None
+    ) -> bool:
+        """Detect rising-edge Triangle button press with debounce (~500 ms)."""
+        ts = time.monotonic() if now is None else now
+        triggered = False
+        if pressed and not self._prev_triangle_pressed:
+            if (ts - self._last_bookmark_ts) >= self.bookmark_debounce_sec:
+                self._last_bookmark_ts = ts
+                with self._lock:
+                    self._bookmark_pending = True
+                triggered = True
+        self._prev_triangle_pressed = pressed
+        return triggered
+
+    def consume_bookmark_event(self) -> bool:
+        with self._lock:
+            if self._bookmark_pending:
+                self._bookmark_pending = False
+                return True
+            return False
+
+    def process_estop_button(self, pressed: bool) -> bool:
+        """Detect rising-edge E-Stop button press (Circle/B)."""
+        triggered = False
+        if pressed and not self._prev_estop_pressed:
+            with self._lock:
+                self._estop_pending = True
+            triggered = True
+        self._prev_estop_pressed = pressed
+        return triggered
+
+    def consume_estop_event(self) -> bool:
+        with self._lock:
+            if self._estop_pending:
+                self._estop_pending = False
+                return True
+            return False
+
+    def consume_disconnect_event(self) -> bool:
+        with self._lock:
+            if self._disconnect_pending:
+                self._disconnect_pending = False
+                return True
+            return False
+
+    def process_pilot_save_button(self, pressed: bool) -> bool:
+        """Detect rising-edge Square/X button press for explicit pilot profile save."""
+        triggered = False
+        if pressed and not self._prev_pilot_save_pressed:
+            with self._lock:
+                self._pilot_save_pending = True
+            triggered = True
+        self._prev_pilot_save_pressed = pressed
+        return triggered
+
+    def consume_pilot_save_event(self) -> bool:
+        with self._lock:
+            if self._pilot_save_pending:
+                self._pilot_save_pending = False
+                return True
+            return False
+
+    def process_rth_button(self, pressed: bool, now: Optional[float] = None) -> bool:
+        """Detect L1 hold (>= rth_hold_sec) with physical release latch to prevent re-trigger."""
+        ts = time.monotonic() if now is None else float(now)
+        if not pressed:
+            self._rth_hold_start_ts = None
+            self._rth_wait_release = False
+            return False
+        if self._rth_wait_release:
+            return False
+        if self._rth_hold_start_ts is None:
+            self._rth_hold_start_ts = ts
+            return False
+        if (ts - self._rth_hold_start_ts) >= self.rth_hold_sec:
+            self._rth_wait_release = True
+            self._rth_hold_start_ts = None
+            with self._lock:
+                self._rth_hold_pending = True
+            return True
+        return False
+
+    def consume_rth_hold_event(self) -> bool:
+        with self._lock:
+            if self._rth_hold_pending:
+                self._rth_hold_pending = False
+                return True
+            return False
+
+    def _log_pressed_buttons_on_connect(self) -> None:
+        if self.joystick is None:
+            return
+        try:
+            n = self.joystick.get_numbuttons()
+            pressed = [i for i in range(n) if self.joystick.get_button(i)]
+            print(f"[DUALSENSE] Baglandi (basili tus indeksleri: {pressed}) [SAHA TESTİNDE DOĞRULANACAK]")
+        except Exception:
+            print("[DUALSENSE] Baglandi")
+
+    @staticmethod
+    def apply_manual_deadzone(value: float, deadzone: float = 0.10) -> float:
+        """Return 0.0 inside deadzone, otherwise pass normalized [-1.0, 1.0] value."""
+        if abs(value) <= deadzone:
+            return 0.0
+        return max(-1.0, min(1.0, value))
+
+    def process_stick_sample(
+        self, raw_axes: Tuple[float, float, float, float]
+    ) -> Tuple[bool, Tuple[float, float, float, float], bool]:
+        """Override ONLY on Right Stick (> 0.12); Left Stick stays cooperative during flight."""
+        override_fired = False
+        with self._lock:
+            auto_active = self._autonomous_active
+
+        right_moved = any(abs(raw_axes[idx]) > self.deadzone for idx in (2, 3))
+        if auto_active and right_moved:
+            if not self._override_latched:
+                self._override_latched = True
+                override_fired = True
+                with self._lock:
+                    self._autonomous_active = False
+        elif not right_moved:
+            self._override_latched = False
+
+        lx, ly, rx, ry = (
+            self.apply_manual_deadzone(v, self.manual_deadzone) for v in raw_axes
+        )
+        is_active_manual = any(v != 0.0 for v in (lx, ly, rx, ry))
+        with self._lock:
+            self._latest_axes = (lx, ly, rx, ry)
+            self._latest_manual_active = is_active_manual
+            if override_fired:
+                self._override_pending = True
+        return (override_fired, (lx, ly, rx, ry), is_active_manual)
+
+    def poll(self) -> Tuple[float, float, float, float, bool]:
+        """Pump SDL2 events and read DualSense sticks on the Main Thread (33 ms)."""
+        self._poll_counter += 1
+        if pygame is None:
+            return (0.0, 0.0, 0.0, 0.0, False)
+        try:
+            pygame.event.pump()
+            count = pygame.joystick.get_count()
+            if count == 0:
+                if self._connected or self._manual_was_active:
+                    was_connected = self._connected
+                    with self._lock:
+                        self._connected = False
+                        self._latest_axes = (0.0, 0.0, 0.0, 0.0)
+                        self._latest_manual_active = False
+                        if was_connected:
+                            self._disconnect_pending = True
+                    self.joystick = None
+                    self._override_latched = False
+                    self._prev_estop_pressed = False
+                    if self._manual_was_active:
+                        self._manual_was_active = False
+                        if self._on_manual_sticks is not None:
+                            self._on_manual_sticks(0.0, 0.0, 0.0, 0.0, False)
+                # Re-probe every ~2 seconds for hot-plugged controllers
+                if self._poll_counter % 120 == 0:
+                    pygame.joystick.quit()
+                    pygame.joystick.init()
+                    if pygame.joystick.get_count() > 0:
+                        self.joystick = pygame.joystick.Joystick(0)
+                        self.joystick.init()
+                        with self._lock:
+                            self._connected = True
+                        self._log_pressed_buttons_on_connect()
+            elif self.joystick is None or not self.joystick.get_init():
+                self.joystick = pygame.joystick.Joystick(0)
+                self.joystick.init()
+                with self._lock:
+                    self._connected = True
+                self._log_pressed_buttons_on_connect()
+
+            if self.joystick is not None and self.joystick.get_init():
+                num_axes = self.joystick.get_numaxes()
+                raw = tuple(
+                    self.joystick.get_axis(idx) if idx < num_axes else 0.0
+                    for idx in self._ANALOG_AXES
+                )
+                override_fired, (lx, ly, rx, ry), is_manual = self.process_stick_sample(
+                    (raw[0], raw[1], raw[2], raw[3])
+                )
+                try:
+                    num_btns = self.joystick.get_numbuttons()
+                    tri_pressed = (
+                        bool(self.joystick.get_button(self.triangle_button_index))
+                        if self.triangle_button_index < num_btns
+                        else False
+                    )
+                    estop_pressed = (
+                        bool(self.joystick.get_button(self.estop_button_index))
+                        if self.estop_button_index < num_btns
+                        else False
+                    )
+                    pilot_save_pressed = (
+                        bool(self.joystick.get_button(self.pilot_save_button_index))
+                        if self.pilot_save_button_index < num_btns
+                        else False
+                    )
+                    rth_pressed = (
+                        bool(self.joystick.get_button(self.rth_button_index))
+                        if self.rth_button_index < num_btns
+                        else False
+                    )
+                except Exception:
+                    tri_pressed = False
+                    estop_pressed = False
+                    pilot_save_pressed = False
+                    rth_pressed = False
+                self.process_bookmark_button(tri_pressed)
+                self.process_estop_button(estop_pressed)
+                self.process_pilot_save_button(pilot_save_pressed)
+                self.process_rth_button(rth_pressed)
+
+                if override_fired and self._on_override is not None:
+                    self._on_override()
+
+                with self._lock:
+                    auto_now = self._autonomous_active
+
+                if not auto_now:
+                    if is_manual:
+                        self._manual_was_active = True
+                        if self._on_manual_sticks is not None:
+                            self._on_manual_sticks(lx, ly, rx, ry, True)
+                    elif self._manual_was_active:
+                        self._manual_was_active = False
+                        if self._on_manual_sticks is not None:
+                            self._on_manual_sticks(0.0, 0.0, 0.0, 0.0, False)
+                return (lx, ly, rx, ry, is_manual)
+        except Exception:
+            with self._lock:
+                self._connected = False
+            self.joystick = None
+
+        return (0.0, 0.0, 0.0, 0.0, False)
+
+    def start(self) -> None:
+        """No-op: polling is driven on the Main Thread via `poll()`."""
+
+    def stop(self) -> None:
+        """Clean up pygame/evdev joystick subsystem on exit."""
+        if self._evdev_device is not None:
+            try:
+                self._evdev_device.close()
+            except Exception:
+                pass
+            self._evdev_device = None
+        if pygame is not None:
+            try:
+                pygame.joystick.quit()
+            except Exception:
+                pass
