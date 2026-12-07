@@ -217,6 +217,7 @@ class FlightEngine:
         self._loop_error_count: int = 0
         self._last_status_tick_ts: float = 0.0
 
+        self.ai_log = None  # Optional; initialized by the web entry point.
         self._event_listeners: List[Callable[[str, Dict[str, Any]], None]] = []
         self._ack_listeners: List[Callable[[CommandAck], None]] = []
         self._listeners_lock = threading.Lock()
@@ -442,10 +443,14 @@ class FlightEngine:
         }
 
     def on_controller_connected(self) -> None:
+        if self.ai_log is not None:
+            self.ai_log.emit("controller_connected")
         self._controller_connected = True
         self._controller_active = True
 
     def on_controller_reconnected(self) -> None:
+        if self.ai_log is not None:
+            self.ai_log.emit("controller_reconnected")
         self._controller_connected = True
         self._controller_active = True
         self._emit_event(
@@ -458,11 +463,16 @@ class FlightEngine:
         self._publish_snapshot()
 
     def on_controller_disconnected(self) -> None:
+        if self.ai_log is not None:
+            self.ai_log.emit("controller_disconnected")
         self._controller_connected = False
         self._controller_active = False
         if self._is_tracking:
-            self._set_tracking(False, emergency=True)
-            msg = "Arayüz bağlantısı koptu. Dron sabitlendi (HOVER)."
+            released = self._set_tracking(False, emergency=True)
+            if not released:
+                self._publish_snapshot()
+                return
+            msg = "Arayüz bağlantısı koptu. Takip durdu ve joystick bırakma komutu gönderildi; kontrolü devralın."
             self._critical_overlay = msg
             self._latest_alert = Alert("critical", "Bağlantı Koptu", msg)
             self._emit_event(
@@ -762,9 +772,9 @@ class FlightEngine:
             if not active_src.last_frame_is_stale:
                 self.health.mark_frame_received()
             else:
-                freeze_alert = self.health.check_frame_freeze(is_flying=self._autonomy_active)
-                if freeze_alert is not None and self._autonomy_active:
-                    self._on_freeze_alert(freeze_alert)
+                if self._autonomy_active:
+                    alert = Alert("critical", "Görüntü Durdu", "Yeni video karesi alınamadı; takip durduruldu. Kontrolü devralın.")
+                    self._on_freeze_alert(alert)
                     self._publish_snapshot()
                     return
 
@@ -785,12 +795,12 @@ class FlightEngine:
 
             _err_cnt, _consec, inf_failed, last_err = self.inference_worker.get_error_stats()
             if inf_failed:
-                if self._is_tracking:
-                    self._set_tracking(False, emergency=True)
-                msg = f"Algılama (Inference) hatası: {last_err}"
-                self._critical_overlay = msg
-                self._latest_alert = Alert("critical", "Algılama Hatası", msg)
-                self._emit_event("critical", {"title": "Algılama Hatası", "instruction": msg})
+                release_ok = self._set_tracking(False, emergency=True) if self._is_tracking else True
+                if release_ok and not self._critical_overlay:
+                    msg = f"Algılama (Inference) hatası: {last_err}"
+                    self._critical_overlay = msg
+                    self._latest_alert = Alert("critical", "Algılama Hatası", msg)
+                    self._emit_event("critical", {"title": "Algılama Hatası", "instruction": msg})
 
             # (5) Yaw-search / target_lost / inference_stale handling
             if self._yaw_search_active and (
@@ -833,6 +843,12 @@ class FlightEngine:
                 ref_ts > 0.0
                 and (time.monotonic() - ref_ts) > self.config.inference_stale_timeout_sec
             )
+            if inference_stale and self._is_tracking:
+                if self._set_tracking(False, emergency=True):
+                    msg = "Algılama sonucu eskidi; takip durduruldu ve joystick bırakma komutu gönderildi."
+                    self._critical_overlay = msg
+                    self._latest_alert = Alert("critical", "Algılama Gecikti", msg)
+                    self._emit_event("critical", {"title": "Algılama Gecikti", "instruction": msg})
             has_active_target = (
                 self._yaw_search_active
                 or (track_res.locked_target is not None)
@@ -1040,32 +1056,6 @@ class FlightEngine:
                                 else False
                             )
                             adb_packet_sent = bool(dual_ok)
-                            if not dual_ok and self._is_tracking:
-                                if self._flight_mode == "CIRCLE":
-                                    rel_ok = self._set_tracking(False)
-                                    if rel_ok:
-                                        alert = Alert(
-                                            severity="critical",
-                                            title="Çift Joystick Bağlantısı Kesildi",
-                                            instruction="Circle modunda yan savrulmayı önlemek için dron durduruldu.",
-                                        )
-                                        self._latest_alert = alert
-                                        self._emit_event(
-                                            "critical",
-                                            {
-                                                "title": alert.title,
-                                                "instruction": alert.instruction,
-                                            },
-                                        )
-                                else:
-                                    res_single = self.adb.send_touch_move(
-                                        right_xy[0], right_xy[1], fw, fh
-                                    )
-                                    adb_packet_sent = bool(
-                                        res_single[0]
-                                        if isinstance(res_single, tuple)
-                                        else res_single
-                                    )
                         else:
                             if self._is_tracking:
                                 res_single = self.adb.send_touch_move(
@@ -1077,6 +1067,12 @@ class FlightEngine:
                                     else res_single
                                 )
                         adb_write_ms = (time.perf_counter() - adb_t0) * 1000.0
+                        if not adb_packet_sent and self._is_tracking:
+                            if self._set_tracking(False, emergency=True):
+                                msg = "Kontrol komutu iletilemedi; takip durduruldu. Kontrolü devralın."
+                                self._critical_overlay = msg
+                                self._latest_alert = Alert("critical", "Kontrol Bağlantısı Hatası", msg)
+                                self._emit_event("critical", {"title": "Kontrol Bağlantısı Hatası", "instruction": msg})
             elif (
                 self._rth_active
                 and not inference_stale
@@ -2155,7 +2151,13 @@ class FlightEngine:
         self._touch_anchored = False
         self._touch_anchor_until = 0.0
         self._pretrack_pitch_active = False
-        ok = self.adb.release_touch(emergency=emergency)
+        try:
+            ok = self.adb.release_touch(emergency=emergency)
+        except Exception as exc:
+            print(f"[ENGINE-ERR] Joystick bırakma başarısız: {type(exc).__name__}")
+            ok = False
+        if self.ai_log is not None:
+            self.ai_log.emit("joystick_release", success=bool(ok), emergency=emergency)
         if not ok:
             alarm = Alert(
                 severity="critical",
@@ -2266,8 +2268,9 @@ class FlightEngine:
             self._emit_event("mode", {"tracking_active": True})
             return True
 
-        release_ok = self._release_touch_or_alarm(emergency=emergency)
+        # Disable command production before the potentially slow release attempt.
         self._is_tracking = False
+        release_ok = self._release_touch_or_alarm(emergency=emergency)
         self._yaw_search_active = False
         self._was_coasting = False
         self.tracker.set_yaw_search_active(False)
@@ -2703,9 +2706,12 @@ class FlightEngine:
         self._closed = True
         self._stop_event.set()
         try:
-            self.adb.release_touch(emergency=True)
+            released = self.adb.release_touch(emergency=True)
+            if self.ai_log is not None:
+                self.ai_log.emit("shutdown_release", success=bool(released))
         except Exception:
-            pass
+            if self.ai_log is not None:
+                self.ai_log.emit("shutdown_release", success=False)
         self._watchdog_stop_event.set()
         if self._watchdog_thread is not None:
             self._watchdog_thread.join(timeout=1.0)

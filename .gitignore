@@ -12,3 +12,5 @@ logs/
 .web_profile/
 .web_uploads/
 .neo_autonomy.lock
+ai-log/
+.neo_access_url

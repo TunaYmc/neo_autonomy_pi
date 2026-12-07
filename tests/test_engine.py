@@ -531,12 +531,18 @@ class TestFlightEngine(unittest.TestCase):
             # CIRCLE mode with dual_ok=False stops tracking on dual-touch drop
             self.assertFalse(eng.get_state_snapshot()["tracking_active"])
 
-            # FOLLOW mode with dual_ok=False falls back to single touch
+            # FOLLOW also stops when a dual-touch command fails.
             eng.enqueue_command(Command(8, "set_flight_mode", {"mode": "FOLLOW"}))
             eng.enqueue_command(Command(9, "toggle_tracking", {}))
             eng.step_tick()
+            self.assertFalse(eng.get_state_snapshot()["tracking_active"])
+            self.assertEqual(len(adb.single_calls), 0)
+            self.assertIn(True, adb.release_calls)
+            adb.dual_ok = True
+            eng._critical_overlay = ""  # Simulate an operator clearing the fault.
+            eng.enqueue_command(Command(11, "toggle_tracking", {}))
+            eng.step_tick()
             self.assertTrue(eng.get_state_snapshot()["tracking_active"])
-            self.assertGreater(len(adb.single_calls), 0)
 
             # Duplicate command id rejected
             rej = eng.enqueue_command(Command(9, "toggle_tracking", {}))

@@ -165,10 +165,12 @@ class DirectStreamSource:
         self._last_fresh_frame_ts: float = 0.0
         self._last_frame_is_stale: bool = False
         self._dropped_frames: int = 0
+        self.decoded_frames: int = 0
         self._last_sig: Optional[np.ndarray] = None
         self._last_sig_ts: float = 0.0
         self._first_frame_event = threading.Event()
         self.last_error: str = ""
+        self.diagnostic_event = None
 
     @property
     def is_demo_mode(self) -> bool:
@@ -389,13 +391,7 @@ class DirectStreamSource:
         # A newly decoded H.264 frame means the live stream is active even on a static scene.
         self._last_frame_is_stale = False
         self._last_fresh_frame_ts = now
-        if (now - self._last_sig_ts) >= 0.1 and cv2 is not None:
-            self._last_sig_ts = now
-            small = cv2.cvtColor(
-                cv2.resize(bgr, (64, 36), interpolation=cv2.INTER_AREA),
-                cv2.COLOR_BGR2GRAY,
-            )
-            self._last_sig = small
+        self.last_error = ""
         with self._lock:
             self._latest_frame = bgr
             self._latest_frame_ts = now
@@ -409,6 +405,7 @@ class DirectStreamSource:
             for frame in codec.decode(pkt):
                 last_frame = frame
                 decoded += 1
+        self.decoded_frames += decoded
         if last_frame is not None:
             bgr = last_frame.to_ndarray(format="bgr24")
             if bgr is not None and bgr.size > 0:
@@ -419,10 +416,17 @@ class DirectStreamSource:
         sock: Optional[socket.socket] = initial_sock
         while not self._stop_event.is_set():
             if sock is None:
-                sock = self._open_scrcpy_socket()
+                try:
+                    sock = self._open_scrcpy_socket()
+                except (OSError, subprocess.SubprocessError) as exc:
+                    self.last_error = f"Video bağlantısı kurulamadı: {exc}"
+                    sock = None
                 if sock is None:
-                    self._stop_event.wait(0.5)
+                    self._cleanup_transport()
+                    self._stop_event.wait(2.0)
                     continue
+                if self.diagnostic_event is not None:
+                    self.diagnostic_event("video_reconnected")
             try:
                 codec = self._create_codec()
             except Exception as exc:
@@ -430,11 +434,13 @@ class DirectStreamSource:
                 break
 
             synced = False
+            stream_started = time.monotonic()
             sync_buf = bytearray()
             while not self._stop_event.is_set():
                 try:
                     data = sock.recv(16384)
                     if not data:
+                        self.last_error = "Video bağlantısı kapandı."
                         self._dropped_frames += 1
                         break
                     if not synced:
@@ -447,23 +453,27 @@ class DirectStreamSource:
                     else:
                         self.feed_h264_bytes(codec, data)
                 except (TimeoutError, socket.timeout):
-                    # Keep frame fresh while scrcpy-server is alive and screen is static
-                    if (
-                        self._proc is not None
-                        and self._proc.poll() is None
-                        and self._latest_frame is not None
-                    ):
-                        self._last_frame_is_stale = False
-                        self._last_fresh_frame_ts = time.monotonic()
+                    # Only decoded frames establish freshness, not a live process.
+                    if time.monotonic() - max(stream_started, self._last_fresh_frame_ts) > 3.0:
+                        self.last_error = "Video karesi alınamadı; bağlantı yeniden deneniyor."
+                        break
                     continue
-                except OSError:
+                except OSError as exc:
+                    self.last_error = f"Video bağlantısı hatası: {exc}"
                     self._dropped_frames += 1
                     break
-                except Exception:
+                except Exception as exc:
+                    self.last_error = f"Video çözümleme hatası: {exc}"
                     self._dropped_frames += 1
-                    continue
+                    break
+            self._last_frame_is_stale = True
+            if self.diagnostic_event is not None and not self._stop_event.is_set():
+                self.diagnostic_event("video_disconnected", reason=self.last_error[:400])
             self._cleanup_transport()
             sock = None
+            self._stop_event.wait(2.0)
+        self._cleanup_transport()
+        self._running = False
 
     def start(self) -> bool:
         if self._running:
@@ -476,7 +486,11 @@ class DirectStreamSource:
 
         self._stop_event.clear()
         self._first_frame_event.clear()
-        sock = self._open_scrcpy_socket()
+        try:
+            sock = self._open_scrcpy_socket()
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.last_error = f"Video bağlantısı kurulamadı: {exc}"
+            sock = None
         if sock is None:
             self._cleanup_transport()
             return False

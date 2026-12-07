@@ -633,7 +633,7 @@ class ADBBridge:
         if server_path is None:
             return None
 
-        version = "3.1"
+        version = None
         try:
             ver_res = subprocess.run(
                 [scrcpy_bin, "--version"],
@@ -650,6 +650,8 @@ class ADBBridge:
                 version = m.group(1)
         except (FileNotFoundError, subprocess.SubprocessError):
             pass
+        if version is None:
+            return None
         return (str(server_path), version)
 
     def _on_scrcpy_ctrl_disconnected_locked(self, reason: str = "") -> None:

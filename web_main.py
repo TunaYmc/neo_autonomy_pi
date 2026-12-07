@@ -22,6 +22,7 @@ import webbrowser
 import uvicorn
 
 from config import AppConfig
+from engine.ai_log import AiLog
 from engine.flight_engine import FlightEngine
 from engine.frame_source import AutoFallbackFrameSource, DirectStreamSource, WindowCaptureSource
 from engine.process_lock import acquire_process_lock, release_process_lock
@@ -294,6 +295,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         engine = FlightEngine(cfg, load_models_async=True, start_workers=True)
     _ACTIVE_ENGINE = engine
+    ai_log = AiLog(root_dir, engine)
+    try:
+        ai_log.start()
+    except (OSError, RuntimeError):
+        print("[AI-LOG] Tanı kaydı başlatılamadı; uçuş kontrolü devam ediyor.", file=sys.stderr)
+        ai_log = None
+    if ai_log is not None:
+        engine.ai_log = ai_log
+        if cli_args.source == "direct":
+            direct_src.diagnostic_event = ai_log.emit
+        engine.add_event_listener(ai_log.on_event)
 
     def _request_engine_shutdown() -> None:
         print("[WEB] Birincil tarayıcı sekmesi kapandı (2.5 sn içinde yeniden bağlanılmadı); güvenli kapanış başlatılıyor.")
@@ -333,13 +345,24 @@ def main(argv: Optional[list[str]] = None) -> int:
         launch_url = f"http://{lan_ip}:{port}/?token={token}"
         if not no_browser:
             _launch_browser(f"http://127.0.0.1:{port}/?token={token}", root_dir / ".web_profile", mode=cli_args.browser)
-        print(f"[WEB] Arayüz hazır (LAN): http://{lan_ip}:{port}/?token={token}")
-        if allow_lan:
-            print(f"[WEB] Yerel erişim:      http://127.0.0.1:{port}/?token={token}")
+        # The access URL contains a secret. Keep it out of terminal/systemd logs.
+        access_path = root_dir / ".neo_access_url"
+        try:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(access_path, flags, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as access_file:
+                access_file.write(launch_url + "\n")
+            print(f"[WEB] Arayüz hazır. Erişim adresi korumalı dosyada: {access_path}")
+        except OSError as exc:
+            print(f"[WEB-ERR] Erişim dosyası yazılamadı: {exc}", file=sys.stderr)
         if cli_args.service:
-            print("[WEB] Kalıcı servis modu aktif: sekme kapanınca anında HOVER'a geçer, sunucu açık kalır.")
+            print("[WEB] Kalıcı servis modu aktif: sekme kapanınca takip durdurulur ve joystick bırakma denenir.")
         else:
-            print("[WEB] (Sekme kapatılırsa ~1.5 sn içinde otomatik HOVER devreye girer.)")
+            print("[WEB] (Sekme bağlantısı kesilirse takip durdurulur ve joystick bırakma denenir.)")
 
         # Main thread runs DualSense + control loop (SDL2 requirement)
         engine.run_loop()
@@ -351,6 +374,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             time.sleep(0.15)
         server.should_exit = True
         engine.shutdown()
+        if ai_log is not None:
+            ai_log.stop()
         srv_thread.join(timeout=2.0)
         release_process_lock(_LOCK_PATH)
 

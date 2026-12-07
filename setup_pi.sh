@@ -12,7 +12,6 @@ REQ_PKGS=(
   libevdev-dev
   gcc
   adb
-  scrcpy
   ffmpeg
   libgl1
   libglib2.0-0
@@ -21,6 +20,10 @@ REQ_PKGS=(
 echo "[SETUP] Neo Autonomy Pi kurulumu baslatiliyor (arch=${ARCH}, imgsz=${IMGSZ})..."
 
 MISSING_PKGS=()
+if ! command -v dpkg >/dev/null 2>&1; then
+  echo "[HATA] Debian paket yoneticisi dpkg bulunamadi." >&2
+  exit 1
+fi
 if command -v dpkg >/dev/null 2>&1; then
   for pkg in "${REQ_PKGS[@]}"; do
     if ! dpkg -s "$pkg" >/dev/null 2>&1; then
@@ -38,13 +41,23 @@ if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
   elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
     sudo apt-get update && sudo apt-get install -y --no-install-recommends "${MISSING_PKGS[@]}"
   else
-    echo "[UYARI] Sudo yetkisi olmadan sistem paketleri kurulamadi: ${MISSING_PKGS[*]}"
-    echo "[UYARI] Gerekirse manuel kurun: sudo apt-get update && sudo apt-get install -y ${MISSING_PKGS[*]}"
+    echo "[HATA] Eksik sistem paketleri icin sudo gerekli: ${MISSING_PKGS[*]}" >&2
+    exit 1
   fi
 else
   echo "[SETUP] Tum sistem paketleri zaten kurulu."
 fi
 
+# Direct video/control parameters are targeted at scrcpy 2.1. Do not silently
+# install an unrelated distribution version (e.g. Debian 12's 1.25).
+if ! command -v scrcpy >/dev/null 2>&1 || ! scrcpy --version | head -n 1 | grep -Eq '^scrcpy 2\.1([[:space:]]|$)'; then
+  echo "[HATA] scrcpy 2.1 istemcisi ve ayni surum sunucusu gerekli; README_PI.md dosyasina bakin." >&2
+  exit 1
+fi
+if [ -d "${ROOT_DIR}/venv" ] && [ ! -x "${ROOT_DIR}/venv/bin/python" ]; then
+  echo "[HATA] venv eksik veya bozuk; venv dizinini kaldirip kurulumu tekrar calistirin." >&2
+  exit 1
+fi
 if [ ! -d "${ROOT_DIR}/venv" ]; then
   echo "[SETUP] Python sanal ortami (venv) olusturuluyor..."
   python3 -m venv "${ROOT_DIR}/venv"
@@ -58,12 +71,22 @@ if [ "${ARCH}" = "x86_64" ]; then
 fi
 "${ROOT_DIR}/venv/bin/pip" install --no-cache-dir -r "${ROOT_DIR}/requirements-pi.txt"
 
+if ! "${ROOT_DIR}/venv/bin/python" -c 'from core.adb_bridge import ADBBridge; import sys; sys.exit(0 if ADBBridge._find_scrcpy_server_and_version() else 1)' ; then
+  echo "[HATA] scrcpy-server bulunamadi; SCRCPY_SERVER_PATH ayarini kontrol edin." >&2
+  exit 1
+fi
+
 echo "[SETUP] Opsiyonel evdev paketi deneniyor..."
 if ! "${ROOT_DIR}/venv/bin/pip" install --no-cache-dir evdev >/dev/null 2>&1; then
   echo "[UYARI] evdev derlenemedi/kurulamadi; sistem kolsuz (graceful fallback) modda calisacak."
 fi
 
 mkdir -p "${ROOT_DIR}/models"
+
+if [ ! -f "${ROOT_DIR}/models/yolov8n.pt" ] && [ ! -d "${ROOT_DIR}/models/yolov8n_ncnn_model" ]; then
+  echo "[HATA] Model bulunamadi: models/yolov8n.pt veya hazir NCNN modeli gerekli." >&2
+  exit 1
+fi
 
 echo "[SETUP] YOLOv8n NCNN modeli (imgsz=${IMGSZ}) hazirlaniyor ve dogrulaniyor..."
 "${ROOT_DIR}/venv/bin/python" - <<PY
