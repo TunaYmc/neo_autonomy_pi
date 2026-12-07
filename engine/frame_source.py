@@ -286,7 +286,7 @@ class DirectStreamSource:
             "com.genymobile.scrcpy.Server",
             version,
             f"scid={scid}",
-            "log_level=error",
+            "log_level=warn",
             "video=true",
             "audio=false",
             "control=false",
@@ -312,8 +312,8 @@ class DirectStreamSource:
             self._proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 creationflags=_win_no_window_flags(),
             )
 
@@ -322,9 +322,10 @@ class DirectStreamSource:
             while time.monotonic() < deadline and not self._stop_event.is_set():
                 if self._proc.poll() is not None:
                     err = ""
-                    if self._proc.stderr is not None:
+                    out_stream = getattr(self._proc, "stdout", None) or getattr(self._proc, "stderr", None)
+                    if out_stream is not None:
                         try:
-                            err = self._proc.stderr.read().decode("utf-8", errors="replace").strip()
+                            err = out_stream.read().decode("utf-8", errors="replace").strip()
                         except Exception:
                             pass
                     self.last_error = f"scrcpy-server erken kapandı: {err}"
@@ -355,18 +356,23 @@ class DirectStreamSource:
 
     def _read_proc_stderr(self) -> str:
         proc = self._proc
-        if proc is None or proc.stderr is None:
+        if proc is None:
+            return ""
+        stream = getattr(proc, "stdout", None) or getattr(proc, "stderr", None)
+        if stream is None:
             return ""
         try:
-            proc.wait(timeout=0.3)
+            proc.wait(timeout=0.8)
         except Exception:
-            pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.4)
+            except Exception:
+                pass
         try:
-            if proc.poll() is not None:
-                return proc.stderr.read().decode("utf-8", errors="replace").strip()
+            return stream.read().decode("utf-8", errors="replace").strip()
         except Exception:
-            pass
-        return ""
+            return ""
 
     def _cleanup_transport(self) -> None:
         if self._sock is not None:
