@@ -3,7 +3,7 @@
 **Raspberry Pi 4 Model B (4 GB RAM / Raspberry Pi OS Lite 64-bit `aarch64`)** ve Debian/Ubuntu Linux için optimize edilmiş ekransız (*headless*) DJI Neo otonom takip sunucusudur.
 
 ## PC Sürümünden Farkları
-- **YOLOv8n NCNN (4 CPU Thread, `imgsz=320`):** CUDA/MPS olmadan Cortex-A72 üzerinde düşük gecikmeli çıkarım; `.pt` dosyası varsa ilk açılışta/kurulumda NCNN'e otomatik dönüştürülüp `gc.collect()` ile bellek temizlenir.
+- **YOLOv8n NCNN (4 CPU Thread, `imgsz=320`):** CUDA/MPS olmadan CPU üzerinde çıkarım; performans gerçek Pi'de ölçülmelidir; `.pt` dosyası varsa ilk açılışta/kurulumda NCNN'e otomatik dönüştürülüp `gc.collect()` ile bellek temizlenir.
 - **Stale Frame Drop:** Çıkarım süresi döngüyü aşarsa eski kareler biriktirilmez, yalnızca en güncel kare işlenir.
 - **Hafif Bağımlılıklar (`requirements-pi.txt`):** Masaüstü `PySide6` (`main.py`, `ui/`) ve `pygame` GUI zorunluluğu kaldırıldı. `evdev`/`pygame` yoksa sistem uyarı verip kolsuz modda çalışmaya devam eder.
 - **RTH / Pose Devre Dışı:** `enable_pose_model=False` ve `rth_enabled=False` ile `yolov8n-pose` yüklenmez; RAM kullanımı gerçek Pi üzerinde ölçülmelidir.
@@ -11,26 +11,42 @@
 
 ---
 
-## Tek Komutluk Kurulum (Raspberry Pi 4B / Debian)
+## İlk kurulum (Raspberry Pi OS Lite 64-bit)
+
+Bu adımların tamamı Pi üzerinde uygulanır. Proje `staging` dalından alınır; yalnızca uzak repoya gönderilmiş commit'ler Pi'ye gelir. Önceki yerel değişiklikler push edilmediyse bu özellikler klonda bulunmaz.
+
+1. Git ve temel sistem araçlarını kurun, projeyi indirin:
 
 ```bash
-git clone -b staging https://github.com/TunaYmc/neo_autonomy_pi.git && cd neo_autonomy_pi && chmod +x setup_pi.sh && ./setup_pi.sh
+sudo apt update
+sudo apt install -y git wget
+cd ~
+git clone --branch staging https://github.com/TunaYmc/neo_autonomy_pi.git
+cd neo_autonomy_pi
 ```
 
-`setup_pi.sh` şunları otomatik yapar:
-1. Sistem paketlerini (`python3-venv`, `python3-dev`, `libevdev-dev`, `gcc`, `adb`, `ffmpeg`, `libgl1`, `libglib2.0-0`) kontrol edip kurar.
-2. `venv` sanal ortamını oluşturur ve `requirements-pi.txt` bağımlılıklarını kurar.
-3. `models/yolov8n.pt` -> `models/yolov8n_ncnn_model` (`imgsz=320`) dönüşümünü yapıp doğrular.
+2. Aşağıdaki **scrcpy sürümü** bölümündeki 2.1 kurulumunu tamamlayın. Dağıtım paketindeki farklı bir sürüm betik tarafından reddedilir.
+3. `models/yolov8n.pt` veya geçerli `models/yolov8n_ncnn_model/` klasörünü güvenilir kaynağınızdan Pi'ye kopyalayın. Model dosyaları Git'te bulunmaz; `git clone` bunları indirmez. Modeli kopyaladıktan sonra:
+
+```bash
+cd ~/neo_autonomy_pi
+chmod +x setup_pi.sh
+./setup_pi.sh
+```
+
+Betik eksik sistem paketlerini kurmayı dener, sanal ortam bağımlılıklarını yükler ve NCNN modelini doğrular. Eksik sudo yetkisi, desteklenmeyen scrcpy veya bulunamayan model durumunda durur. Kurulum başarısızsa hata düzeltilmeden servisi başlatmayın. Bağımlılıklar için internet erişimi gerekir.
 
 ---
 
 ## Çalıştırma
 
+Telefonda geliştirici seçenekleri ve USB hata ayıklamayı açın, kabloyu bağlayın ve telefondaki yetkilendirme isteğini onaylayın. Pi'de `adb devices` çıktısında cihazın `device` durumunda göründüğünü doğrulayın. Birden fazla ADB cihazı bağlıysa önce yalnızca kullanılacak telefonu bağlı bırakın.
+
 ### Manuel Başlatma
 ```bash
 ./venv/bin/python web_main.py --headless --service --host 0.0.0.0 --port 8000
 ```
-Erişim adresi token içerdiği için terminale veya systemd günlüğüne yazılmaz. Uygulamayı çalıştıran kullanıcıyla aşağıdaki korumalı dosyayı okuyun; adresi yalnızca güvendiğiniz kişilerle paylaşın:
+Erişim adresi token içerdiği için uygulamanın terminal veya systemd günlüğüne yazılmaz. Uygulamayı çalıştıran kullanıcıyla ayrı bir terminalde aşağıdaki korumalı dosyayı okuyun; adresi yalnızca güvendiğiniz kişilerle paylaşın:
 ```bash
 cat .neo_access_url
 ```
@@ -40,12 +56,15 @@ NEO_WEB_TOKEN="gizli-token" ./venv/bin/python web_main.py --headless --service
 ```
 
 ### `systemd` Kalıcı Servis Kurulumu
+Servis dosyası varsayılan olarak `pi` kullanıcısını ve `/home/pi/neo_autonomy_pi` yolunu kullanır; farklı kullanıcı veya konum için `User`, `WorkingDirectory` ve `ExecStart` alanlarının üçünü de düzeltin. `ai-log/` ve erişim dosyası için çalışma dizini servis kullanıcısına yazılabilir olmalıdır.
+
 ```bash
 sudo cp deploy/neo-autonomy-pi.service /etc/systemd/system/neo-autonomy-pi.service
 # Kullanıcı adı veya dizin /home/pi/neo_autonomy_pi'den farklıysa düzenleyin:
 sudo nano /etc/systemd/system/neo-autonomy-pi.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now neo-autonomy-pi.service
+sudo systemctl status neo-autonomy-pi.service
 sudo journalctl -u neo-autonomy-pi.service -f
 ```
 
@@ -57,7 +76,7 @@ Doğrudan video ve kontrol yolu scrcpy **2.1** sunucu protokolünü hedefler. De
 2.1 istemcisi ve aynı sürüm sunucusunu resmi kaynaktan kurun. [Resmi derleme yönergeleri](https://github.com/Genymobile/scrcpy/blob/v2.1/doc/build.md) paket bağımlılıklarını listeler. Önceden derlenmiş sunucu ile örnek:
 
 ```bash
-sudo apt install git wget meson ninja-build pkg-config libsdl2-dev libavcodec-dev libavdevice-dev libavformat-dev libavutil-dev libswresample-dev libusb-1.0-0-dev
+sudo apt install git wget adb meson ninja-build pkg-config libsdl2-dev libavcodec-dev libavdevice-dev libavformat-dev libavutil-dev libswresample-dev libusb-1.0-0-dev
 cd /tmp
 git clone --branch v2.1 --depth 1 https://github.com/Genymobile/scrcpy.git scrcpy-2.1
 cd scrcpy-2.1
