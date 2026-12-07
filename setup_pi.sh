@@ -48,11 +48,14 @@ else
   echo "[SETUP] Tum sistem paketleri zaten kurulu."
 fi
 
-# Direct video/control parameters are targeted at scrcpy 2.1. Do not silently
-# install an unrelated distribution version (e.g. Debian 12's 1.25).
-if ! command -v scrcpy >/dev/null 2>&1 || ! scrcpy --version | head -n 1 | grep -Eq '^scrcpy 2\.1([[:space:]]|$)'; then
-  echo "[HATA] scrcpy 2.1 istemcisi ve ayni surum sunucusu gerekli; README_PI.md dosyasina bakin." >&2
+# Direct video/control parameters require scrcpy >= 2.1 (scrcpy 3.1+ required for Android 15).
+SCRCPY_VER_LINE="$(scrcpy --version 2>/dev/null | head -n 1 || true)"
+if ! echo "${SCRCPY_VER_LINE}" | grep -Eq '^scrcpy (2\.[1-9]|3\.[0-9]+)([.[:space:]]|$)'; then
+  echo "[HATA] scrcpy 2.1+ (Android 15+ icin scrcpy 3.1+) gerekli; README_PI.md dosyasina bakin." >&2
   exit 1
+fi
+if echo "${SCRCPY_VER_LINE}" | grep -Eq '^scrcpy 2\.1([[:space:]]|$)'; then
+  echo "[UYARI] scrcpy 2.1 algilandi; Android 15+ cihazlarda ekran yakalamak icin scrcpy 3.1+ kurun."
 fi
 if [ -d "${ROOT_DIR}/venv" ] && [ ! -x "${ROOT_DIR}/venv/bin/python" ]; then
   echo "[HATA] venv eksik veya bozuk; venv dizinini kaldirip kurulumu tekrar calistirin." >&2

@@ -30,20 +30,16 @@ git clone --branch staging https://github.com/TunaYmc/neo_autonomy_pi.git
 cd neo_autonomy_pi
 ```
 
-### 2. `scrcpy 2.1` Kurulumu
-Doğrudan H.264 akışı ve dokunma enjeksiyonu **scrcpy 2.1** protokolünü hedefler. Dağıtım depolarındaki eski sürümler (ör. `1.25`) desteklenmez ve `setup_pi.sh` tarafından reddedilir.
+### 2. `scrcpy 3.1` Kurulumu (Android 11–15+ Uyumlu)
+Android 15'te `SurfaceControl.createDisplay` kaldırıldığı için `scrcpy 2.1` çalışmaz; **scrcpy 3.1+** kurulmalıdır (dağıtım depolarındaki `1.25` gibi eski sürümler desteklenmez).
 
 ```bash
 sudo apt install -y git wget adb meson ninja-build pkg-config libsdl2-dev \
   libavcodec-dev libavdevice-dev libavformat-dev libavutil-dev libswresample-dev libusb-1.0-0-dev
-cd /tmp
-git clone --branch v2.1 --depth 1 https://github.com/Genymobile/scrcpy.git scrcpy-2.1
-cd scrcpy-2.1
-wget -O scrcpy-server https://github.com/Genymobile/scrcpy/releases/download/v2.1/scrcpy-server-v2.1
-echo '5b8bf1940264b930c71a1c614c57da2247f52b2d4240bca865cc6d366dff6688  scrcpy-server' | sha256sum -c -
-meson setup build --buildtype=release -Dprebuilt_server="$PWD/scrcpy-server"
-ninja -C build
-sudo ninja -C build install
+cd /tmp && rm -rf scrcpy-3.1
+git clone --branch v3.1 --depth 1 https://github.com/Genymobile/scrcpy.git scrcpy-3.1
+cd scrcpy-3.1
+./install_release.sh
 scrcpy --version
 ```
 

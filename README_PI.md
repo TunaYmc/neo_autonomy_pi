@@ -71,24 +71,19 @@ sudo journalctl -u neo-autonomy-pi.service -f
 
 ## scrcpy sürümü
 
-Doğrudan video ve kontrol yolu scrcpy **2.1** sunucu protokolünü hedefler. Debian Bookworm paketindeki 1.25 bu seçeneklerle uyumlu değildir. `setup_pi.sh` farklı veya tespit edilemeyen bir sürümde durur. Pi/telefon uyumu henüz doğrulanmamıştır; bu bir performans iddiası değildir.
+Android 15'te `SurfaceControl.createDisplay` kaldırıldığı için `scrcpy 2.1` ekran yakalayamaz; **scrcpy 3.1+** kullanılmalıdır. Debian paketindeki `1.25` gibi eski sürümler `setup_pi.sh` tarafından reddedilir.
 
-2.1 istemcisi ve aynı sürüm sunucusunu resmi kaynaktan kurun. [Resmi derleme yönergeleri](https://github.com/Genymobile/scrcpy/blob/v2.1/doc/build.md) paket bağımlılıklarını listeler. Önceden derlenmiş sunucu ile örnek:
+3.1 istemcisi ve aynı sürüm sunucusunu resmi kaynaktan kurun:
 
 ```bash
-sudo apt install git wget adb meson ninja-build pkg-config libsdl2-dev libavcodec-dev libavdevice-dev libavformat-dev libavutil-dev libswresample-dev libusb-1.0-0-dev
-cd /tmp
-git clone --branch v2.1 --depth 1 https://github.com/Genymobile/scrcpy.git scrcpy-2.1
-cd scrcpy-2.1
-wget -O scrcpy-server https://github.com/Genymobile/scrcpy/releases/download/v2.1/scrcpy-server-v2.1
-echo '5b8bf1940264b930c71a1c614c57da2247f52b2d4240bca865cc6d366dff6688  scrcpy-server' | sha256sum -c -
-meson setup build --buildtype=release -Dprebuilt_server="$PWD/scrcpy-server"
-ninja -C build
-sudo ninja -C build install
+sudo apt install -y git wget adb meson ninja-build pkg-config libsdl2-dev \
+  libavcodec-dev libavdevice-dev libavformat-dev libavutil-dev libswresample-dev libusb-1.0-0-dev
+cd /tmp && rm -rf scrcpy-3.1
+git clone --branch v3.1 --depth 1 https://github.com/Genymobile/scrcpy.git scrcpy-3.1
+cd scrcpy-3.1
+./install_release.sh
 scrcpy --version
 ```
-
-Tekrar kurarken `/tmp/scrcpy-2.1` varsa önce o dizini kullanın veya kaldırın. `SCRCPY_SERVER_PATH` verilirse tam olarak 2.1 sunucusuna işaret etmelidir; yanlış sunucu sürümü telefonda bağlantıyı reddeder.
 
 ## Mevcut kurulumu güncelleme
 
