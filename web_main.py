@@ -167,7 +167,7 @@ def _launch_browser(url: str, profile_dir: Path, mode: str = "default") -> None:
 def _global_excepthook(exc_type, exc_value, exc_tb) -> None:  # noqa: ANN001
     if _ACTIVE_ENGINE is not None:
         try:
-            _ACTIVE_ENGINE.adb.release_touch(emergency=True)
+            _ACTIVE_ENGINE.request_emergency_stop()
         except Exception:
             pass
     sys.stderr.write("".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
@@ -176,7 +176,7 @@ def _global_excepthook(exc_type, exc_value, exc_tb) -> None:  # noqa: ANN001
 def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
     if _ACTIVE_ENGINE is not None:
         try:
-            _ACTIVE_ENGINE.adb.release_touch(emergency=True)
+            _ACTIVE_ENGINE.request_emergency_stop()
         except Exception:
             pass
     tname = args.thread.name if args.thread is not None else "unknown"
@@ -189,7 +189,7 @@ def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
 def _signal_handler(_signum, _frame) -> None:  # noqa: ANN001
     if _ACTIVE_ENGINE is not None:
         try:
-            _ACTIVE_ENGINE.adb.release_touch(emergency=True)
+            _ACTIVE_ENGINE.request_emergency_stop()
             _ACTIVE_ENGINE._shutdown_requested = True
             _ACTIVE_ENGINE._stop_event.set()
         except Exception:

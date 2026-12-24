@@ -1,4 +1,4 @@
-/** Auto-generated settings modal from /api/settings/schema (including Hibrit RTH). */
+/** Auto-generated settings modal from /api/settings/schema. */
 
 import { eventToQtKeyName } from "../util/keymap.js";
 

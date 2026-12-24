@@ -53,18 +53,16 @@ test("keymap.qtKeyToCode and eventToQtKeyName", () => {
   assert(!bad.ok && bad.reason.length > 0, "reject Ctrl+W");
 });
 
-test("keyboard handler: Escape always works; Space/G/R ignore repeat & text/number inputs", () => {
+test("keyboard handler: Escape always works; Space/G ignore repeat & text/number inputs", () => {
   let estop = 0;
   let toggle = 0;
   let bm = 0;
-  let rth = 0;
   const handler = createKeyHandler(
-    () => ({ emergency_stop: "Escape", toggle_tracking: "Space", blackbox_bookmark: "G", rth_toggle: "R", capturingKey: false }),
+    () => ({ emergency_stop: "Escape", toggle_tracking: "Space", blackbox_bookmark: "G", capturingKey: false }),
     {
       onEmergencyStop: () => { estop += 1; },
       onToggleTracking: () => { toggle += 1; },
       onBlackboxBookmark: () => { bm += 1; },
-      onToggleRth: () => { rth += 1; },
     }
   );
   const numInp = document.getElementById("dummyNumInput");
@@ -77,7 +75,7 @@ test("keyboard handler: Escape always works; Space/G/R ignore repeat & text/numb
   // Space & R inside number input are ignored
   handler({ code: "Space", target: numInp, repeat: false, preventDefault() {}, stopPropagation() {} });
   handler({ code: "KeyR", target: numInp, repeat: false, preventDefault() {}, stopPropagation() {} });
-  assert(toggle === 0 && rth === 0, "Space/R ignored in number input");
+  assert(toggle === 0, "Space ignored in number input");
 
   // Space on button triggers toggle, repeat ignored
   handler({ code: "Space", target: btn, repeat: false, preventDefault() {}, stopPropagation() {} });
@@ -88,10 +86,7 @@ test("keyboard handler: Escape always works; Space/G/R ignore repeat & text/numb
   handler({ code: "KeyG", target: btn, repeat: false, preventDefault() {}, stopPropagation() {} });
   assert(bm === 1, "G bookmark");
 
-  // R on button triggers RTH toggle once, repeat ignored
-  handler({ code: "KeyR", target: btn, repeat: false, preventDefault() {}, stopPropagation() {} });
-  handler({ code: "KeyR", target: btn, repeat: true, preventDefault() {}, stopPropagation() {} });
-  assert(rth === 1, "R toggle RTH once, repeat ignored");
+
 });
 
 const listEl = document.getElementById("selftestList");

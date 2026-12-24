@@ -20,7 +20,6 @@ export function createKeyHandler(getBindings, actions) {
     const escCode = qtKeyToCode(b.emergency_stop || "Escape") || "Escape";
     const toggleCode = qtKeyToCode(b.toggle_tracking || "Space") || "Space";
     const bmCode = qtKeyToCode(b.blackbox_bookmark || "G") || "KeyG";
-    const rthCode = qtKeyToCode(b.rth_toggle || "R") || "KeyR";
 
     if (ev.code === escCode) {
       ev.preventDefault();
@@ -47,11 +46,6 @@ export function createKeyHandler(getBindings, actions) {
       return;
     }
 
-    if (ev.code === rthCode) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (!ev.repeat && actions.onToggleRth) actions.onToggleRth();
-    }
   };
 }
 
@@ -72,7 +66,6 @@ export class InputController {
           emergency_stop: keys.emergency_stop || "Escape",
           toggle_tracking: keys.toggle_tracking || "Space",
           blackbox_bookmark: keys.blackbox_bookmark || "G",
-          rth_toggle: keys.rth_toggle || "R",
           capturingKey: Boolean(document.body.dataset.capturingKey === "1"),
         };
       },
@@ -80,7 +73,6 @@ export class InputController {
         onEmergencyStop: () => this._ws.sendCommand("emergency_stop", {}),
         onToggleTracking: () => this._ws.sendCommand("toggle_tracking", {}),
         onBlackboxBookmark: () => this._ws.sendCommand("blackbox_bookmark", {}),
-        onToggleRth: () => this._ws.sendCommand("toggle_rth", {}),
       }
     );
 

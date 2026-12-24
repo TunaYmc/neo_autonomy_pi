@@ -67,16 +67,6 @@ export class WizardPanel {
     this._rightRingWarn = document.getElementById("rightRingWarn");
     this._radClampNote = document.getElementById("radClampNote");
 
-    // Hibrit RTH & Pilot Profili
-    this._btnRthToggle = document.getElementById("btnRthToggle");
-    this._btnPilotCapture = document.getElementById("btnPilotCapture");
-    this._btnPilotSave = document.getElementById("btnPilotSave");
-    this._btnPilotReset = document.getElementById("btnPilotReset");
-    this._pilotLockBadge = document.getElementById("pilotLockBadge");
-    this._pilotColorsRow = document.getElementById("pilotColorsRow");
-    this._rthLiveStatus = document.getElementById("rthLiveStatus");
-    this._btnRthStart = document.getElementById("btnRthStart");
-    this._lastPilotColorsKey = "";
 
     this._wire();
   }
@@ -297,29 +287,6 @@ export class WizardPanel {
       sendRadius("RIGHT", cur + 4);
     });
 
-    // Hibrit RTH & Pilot Profili
-    this._btnRthToggle.addEventListener("click", () => {
-      this._btnRthToggle.blur();
-      const cur = Boolean(this._store.state && this._store.state.rth && this._store.state.rth.enabled);
-      this._ws.sendCommand("set_rth_enabled", { enabled: !cur });
-    });
-    this._btnPilotCapture.addEventListener("click", () => {
-      this._btnPilotCapture.blur();
-      const cur = Boolean(this._store.state && this._store.state.rth && this._store.state.rth.pilot_capture_mode);
-      this._ws.sendCommand("set_pilot_capture_mode", { active: !cur });
-    });
-    this._btnPilotSave.addEventListener("click", () => {
-      this._btnPilotSave.blur();
-      this._ws.sendCommand("pilot_save", {});
-    });
-    this._btnPilotReset.addEventListener("click", () => {
-      this._btnPilotReset.blur();
-      this._ws.sendCommand("pilot_reset", {});
-    });
-    this._btnRthStart.addEventListener("click", () => {
-      this._btnRthStart.blur();
-      this._ws.sendCommand("toggle_rth", {});
-    });
   }
 
   render(store) {
@@ -410,8 +377,7 @@ export class WizardPanel {
     }
 
     // Joystick calibration
-    const rthActiveForCal = Boolean(s.rth && s.rth.active);
-    setDisabledIfChanged(this._btnAutoCal, Boolean(s.tracking_active || rthActiveForCal));
+    setDisabledIfChanged(this._btnAutoCal, Boolean(s.tracking_active));
     const leftEnabled = Boolean(s.joystick.left.enabled);
     setDisabledIfChanged(this._btnCalLeft, !leftEnabled);
     setDisabledIfChanged(this._numRadLeft, !leftEnabled);
@@ -446,83 +412,5 @@ export class WizardPanel {
       s.frame_h
     );
 
-    // Hibrit RTH & Pilot Profili
-    const rth = s.rth || {};
-    const rthEnabled = Boolean(rth.enabled);
-    const rthActive = Boolean(rth.active);
-    const rthReady = Boolean(rth.ready);
-    const pilotCap = Boolean(rth.pilot_capture_mode);
-    const pilotLocked = Boolean(rth.pilot_locked);
-    const rthKey = (s.keys && s.keys.rth_toggle) || "R";
-
-    setTextIfChanged(
-      this._btnRthToggle,
-      `Hibrit RTH Aktif: ${rthEnabled ? "AÇIK" : "KAPALI"}`
-    );
-    setClassIfChanged(this._btnRthToggle, rthEnabled ? "btn btn-ok" : "btn");
-    setClassIfChanged(this._btnPilotCapture, pilotCap ? "btn btn-accent" : "btn");
-    setDisabledIfChanged(this._btnPilotReset, !pilotLocked);
-    this._pilotLockBadge.hidden = !pilotLocked;
-    if (pilotLocked) {
-      setClassIfChanged(this._pilotLockBadge, "badge badge-ok");
-    }
-
-    const colors = Array.isArray(rth.pilot_colors) ? rth.pilot_colors : [];
-    const colorsKey = `${pilotLocked}|${JSON.stringify(colors)}`;
-    if (colorsKey !== this._lastPilotColorsKey) {
-      this._lastPilotColorsKey = colorsKey;
-      this._pilotColorsRow.innerHTML = "";
-      if (!pilotLocked || colors.length === 0) {
-        this._pilotColorsRow.textContent = pilotLocked
-          ? "Pilot profili kaydedildi"
-          : "Pilot profili kaydedilmedi";
-      } else {
-        const swatchHex = {
-          Kırmızı: "#FF453A",
-          Turuncu: "#FF9F0A",
-          Sarı: "#FFD60A",
-          Yeşil: "#30D158",
-          Mavi: "#0A84FF",
-          Mor: "#BF5AF2",
-          Siyah: "#3A3A3C",
-          Beyaz: "#F5F5F7",
-          Gri: "#8E8E93",
-        };
-        for (const [name, pct] of colors) {
-          const pill = document.createElement("span");
-          pill.className = "pilot-swatch";
-          const dot = document.createElement("span");
-          dot.className = "pilot-swatch-dot";
-          dot.style.background = swatchHex[name] || "#0A84FF";
-          const txt = document.createElement("span");
-          txt.textContent = `${name} %${Math.round(pct)}`;
-          pill.appendChild(dot);
-          pill.appendChild(txt);
-          this._pilotColorsRow.appendChild(pill);
-        }
-      }
-    }
-
-    if (rthActive) {
-      const corrText = rth.matched_corr > 0 ? ` • Eşleşme %${Math.round(rth.matched_corr * 100)}` : "";
-      const stepText = rth.state === "STEP_SCAN" ? ` (${rth.scan_step}/${rth.total_steps})` : "";
-      setTextIfChanged(this._rthLiveStatus, `Durum: ${rth.state || "ACTIVE"}${stepText}${corrText}`);
-      this._rthLiveStatus.hidden = false;
-    } else if (rth.stop_reason) {
-      setTextIfChanged(this._rthLiveStatus, `Son RTH: ${rth.stop_reason}`);
-      this._rthLiveStatus.hidden = false;
-    } else {
-      this._rthLiveStatus.hidden = true;
-    }
-
-    setDisabledIfChanged(this._btnRthStart, !rthActive && !rthReady);
-    setTextIfChanged(
-      this._btnRthStart,
-      rthActive ? `RTH İptal Et (${rthKey})` : `RTH Başlat (${rthKey})`
-    );
-    setClassIfChanged(
-      this._btnRthStart,
-      rthActive ? "btn btn-rth-active" : rthReady ? "btn btn-rth-ready" : "btn btn-rth"
-    );
   }
 }

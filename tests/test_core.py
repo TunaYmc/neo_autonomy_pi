@@ -688,7 +688,7 @@ class TestCrossPlatformHelpers(unittest.TestCase):
                 vt = VisionTracker(cfg_pt, load_model=False)
                 vt.device = "mps"
                 vt.load_model()
-                self.assertEqual(moved_to, ["mps", "mps"])
+                self.assertEqual(moved_to, ["mps"])
         finally:
             vt_mod.YOLO = orig_yolo
 
@@ -2150,100 +2150,8 @@ class TestPhase4TelemetryAndHUD(unittest.TestCase):
 
 
 class TestRTHStage1PilotAndDualModel(unittest.TestCase):
-    def test_pilot_candidate_filter_edges_blur_luma(self) -> None:
-        from core.pilot_profile import filter_pilot_candidates
 
-        dets = [
-            vision_mod.Detection(1, 0, "Insan", 0.9, 100, 10, 200, 300),   # top edge (y1 <= 0.05*500=25)
-            vision_mod.Detection(2, 0, "Insan", 0.9, 100, 100, 200, 490),  # bottom edge (y2 >= 0.95*500=475)
-            vision_mod.Detection(3, 2, "Arac", 0.9, 250, 100, 350, 300),   # not person
-            vision_mod.Detection(4, 0, "Insan", 0.9, 400, 100, 500, 300),  # valid
-        ]
-        valid = filter_pilot_candidates(dets, 1000, 500, blur_score=60.0, frame_luma=120.0)
-        self.assertEqual([d.track_id for d in valid], [4])
-        # Too blurry or extreme luma -> empty
-        self.assertEqual(filter_pilot_candidates(dets, 1000, 500, blur_score=20.0, frame_luma=120.0), [])
-        self.assertEqual(filter_pilot_candidates(dets, 1000, 500, blur_score=60.0, frame_luma=220.0), [])
 
-    def test_pilot_proximity_center_default_click_and_explicit_save_reset(self) -> None:
-        import numpy as np
-
-        cfg = AppConfig()
-        self.assertFalse(cfg.rth_enabled)
-        self.assertFalse(cfg.rth_approach_enabled)
-        vt = VisionTracker(cfg, load_model=False)
-        frame = np.full((500, 1000, 3), (60, 150, 110), dtype=np.uint8)
-        vt._last_frame = frame
-        vt._current_frame_luma = 120.0
-        vt._current_blur_score = 80.0
-
-        d_side = vision_mod.Detection(1, 0, "Insan", 0.9, 100, 100, 180, 300)
-        d_center = vision_mod.Detection(2, 0, "Insan", 0.9, 460, 100, 540, 300)
-        d_too_close = vision_mod.Detection(3, 0, "Insan", 0.9, 700, 50, 860, 450)  # height=400 > 0.65*500=325
-        vt.evaluate_detections([d_side, d_center, d_too_close], now=1.0)
-
-        # Default candidate is closest to horizontal center (500)
-        default_c = vt.get_active_pilot_candidate(1000, 500)
-        assert default_c is not None
-        self.assertEqual(default_c.track_id, 2)
-
-        # Clicking selects d_side without locking tracking target
-        chosen = vt.select_pilot_candidate_at(140, 200, 1000, 500)
-        self.assertIsNotNone(chosen)
-        self.assertEqual(chosen.track_id, 1)  # type: ignore[union-attr]
-        self.assertIsNone(vt.locked_track_id)
-
-        # Proximity guard blocks too-close candidate
-        prof_bad, msg = vt.capture_pilot_profile(det=d_too_close, frame=frame, frame_h=500)
-        self.assertIsNone(prof_bad)
-        self.assertTrue(len(msg) > 0)
-
-        # Explicit save succeeds and reset clears
-        prof_ok, err = vt.capture_pilot_profile(det=d_side, frame=frame, frame_h=500)
-        self.assertIsNotNone(prof_ok)
-        self.assertEqual(err, "")
-        self.assertIsNotNone(vt.pilot_profile)
-        vt.clear_pilot_profile()
-        self.assertIsNone(vt.pilot_profile)
-
-    def test_dual_model_switch_resets_lock_bytetrack_and_warmup(self) -> None:
-        import time
-
-        reset_calls = {"n": 0}
-
-        class _FakeTracker:
-            def reset(self):
-                reset_calls["n"] += 1
-
-        class _FakeModel:
-            def __init__(self):
-                self.predictor = types.SimpleNamespace(trackers=[_FakeTracker()])
-                self.warmed = False
-
-            def predict(self, _img, **_kw):
-                self.warmed = True
-                return []
-
-        vt = VisionTracker(AppConfig(), load_model=False)
-        vt._det_model = _FakeModel()  # type: ignore[assignment]
-        vt._pose_model = _FakeModel()  # type: ignore[assignment]
-        vt.locked_track_id = 42
-
-        vt.set_active_model_mode("pose")
-        self.assertEqual(vt.active_model_mode, "pose")
-        self.assertIsNone(vt.locked_track_id)
-        self.assertEqual(reset_calls["n"], 0)  # reset is deferred to the inference thread
-
-        vt.set_active_model_mode("det")
-        self.assertEqual(vt.active_model_mode, "det")
-
-        vt.warmup_models_async()
-        deadline = time.monotonic() + 2.0
-        while not vt.models_warmed_up and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertTrue(vt.models_warmed_up)
-        self.assertTrue(vt._det_model.warmed)  # type: ignore[attr-defined]
-        self.assertTrue(vt._pose_model.warmed)  # type: ignore[attr-defined]
 
     def test_pilot_matches_fail_closed_hsv_and_wrists_raised(self) -> None:
         import numpy as np
@@ -2279,50 +2187,6 @@ class TestRTHStage1PilotAndDualModel(unittest.TestCase):
         self.assertFalse(wrists_raised(kpts_low_conf))
         self.assertFalse(wrists_raised(np.zeros((5, 3))))
 
-    def test_pose_keypoint_rescaling_with_inference_scale(self) -> None:
-        import numpy as np
-
-        class _FakeBoxes:
-            xyxy = types.SimpleNamespace(cpu=lambda: types.SimpleNamespace(numpy=lambda: np.array([[100.0, 50.0, 150.0, 250.0]])))
-            cls = types.SimpleNamespace(cpu=lambda: types.SimpleNamespace(numpy=lambda: np.array([0.0])))
-            conf = types.SimpleNamespace(cpu=lambda: types.SimpleNamespace(numpy=lambda: np.array([0.92])))
-            id = types.SimpleNamespace(cpu=lambda: types.SimpleNamespace(numpy=lambda: np.array([7.0])))
-
-        kpts_inf = np.zeros((1, 17, 3), dtype=float)
-        kpts_inf[0, 5] = [110.0, 100.0, 0.9]
-        kpts_inf[0, 6] = [140.0, 100.0, 0.9]
-        kpts_inf[0, 9] = [108.0, 60.0, 0.9]
-        kpts_inf[0, 10] = [142.0, 60.0, 0.9]
-
-        class _FakePoseModel:
-            def __init__(self):
-                self.seen_classes = None
-
-            def track(self, _img, **kw):
-                self.seen_classes = kw.get("classes")
-                return [
-                    types.SimpleNamespace(
-                        boxes=_FakeBoxes(),
-                        keypoints=types.SimpleNamespace(
-                            data=types.SimpleNamespace(cpu=lambda: types.SimpleNamespace(numpy=lambda: kpts_inf))
-                        ),
-                    )
-                ]
-
-        vt = VisionTracker(AppConfig(), load_model=False)
-        pose_m = _FakePoseModel()
-        vt._pose_model = pose_m  # type: ignore[assignment]
-        vt.set_active_model_mode("pose")
-
-        # 1280x720 downscales to 640x360 -> scale_x = 2.0, scale_y = 2.0
-        frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
-        res = vt.update(frame, now=1.0)
-        self.assertEqual(pose_m.seen_classes, [0])
-        self.assertEqual(len(res.detections), 1)
-        det = res.detections[0]
-        assert det.keypoints is not None
-        self.assertAlmostEqual(float(det.keypoints[9, 0]), 216.0)
-        self.assertAlmostEqual(float(det.keypoints[9, 1]), 120.0)
 
 
 class TestRTHStage2StateMachine(unittest.TestCase):
@@ -2477,22 +2341,6 @@ class TestRTHStage2StateMachine(unittest.TestCase):
         self.assertEqual(amb.reject_reason, "AMBIGUOUS_CANDIDATE")
         self.assertIsNone(rth2._wrist_hold_start_ts)
 
-    def test_rth_l1_hold_and_physical_release_latch(self) -> None:
-        guard = DualSenseGuard(rth_button_index=9, rth_hold_sec=0.80)
-        self.assertFalse(guard.process_rth_button(True, now=10.0))
-        self.assertFalse(guard.process_rth_button(True, now=10.5))
-        self.assertTrue(guard.process_rth_button(True, now=10.85))
-        self.assertTrue(guard.consume_rth_hold_event())
-
-        # Still holding L1 -> must NOT re-trigger cancel until physically released
-        self.assertFalse(guard.process_rth_button(True, now=12.0))
-        self.assertFalse(guard.consume_rth_hold_event())
-
-        # Physical release + press again for >= 0.80s -> triggers cancel
-        self.assertFalse(guard.process_rth_button(False, now=12.1))
-        self.assertFalse(guard.process_rth_button(True, now=12.2))
-        self.assertTrue(guard.process_rth_button(True, now=13.05))
-        self.assertTrue(guard.consume_rth_hold_event())
 
     def test_rth_circle_cancel_no_latch_and_phone_battery_critical(self) -> None:
         adb = ADBBridge()
@@ -2683,15 +2531,12 @@ class TestRTHStage3ApproachAndTelemetry(unittest.TestCase):
         guard = DualSenseGuard(
             estop_button_index=cfg.dualsense_estop_button,
             triangle_button_index=cfg.dualsense_triangle_button,
-            rth_button_index=cfg.dualsense_rth_button,
         )
         # Rebind DualSense indices at runtime (as SettingsDialog apply does)
         guard.estop_button_index = 4
         guard.triangle_button_index = 5
-        guard.rth_button_index = 10
         self.assertEqual(guard.estop_button_index, 4)
         self.assertEqual(guard.triangle_button_index, 5)
-        self.assertEqual(guard.rth_button_index, 10)
 
     def test_vision_tracker_models_ready_and_threadsafe_load(self) -> None:
         vt_pi = VisionTracker(AppConfig(enable_pose_model=False), load_model=False)
@@ -2702,9 +2547,8 @@ class TestRTHStage3ApproachAndTelemetry(unittest.TestCase):
         vt = VisionTracker(AppConfig(enable_pose_model=True), load_model=False)
         self.assertFalse(vt.models_ready)
         vt._det_model = object()  # type: ignore[assignment]
-        self.assertFalse(vt.models_ready)
-        vt._pose_model = object()  # type: ignore[assignment]
         self.assertTrue(vt.models_ready)
+        self.assertFalse(vt.config.enable_pose_model)
         self.assertTrue(hasattr(vt, "_model_load_lock"))
 
     def test_no_unreachable_code_or_duplicate_defs_across_repo(self) -> None:
@@ -2895,262 +2739,8 @@ class TestRTHStage3ApproachAndTelemetry(unittest.TestCase):
         self.assertTrue(out4.finished)
         self.assertEqual(out4.stop_reason, "PILOT_REACHED")
 
-    def test_pilot_capture_distance_settings_and_indoor_approach_lock(self) -> None:
-        # Stub minimal PySide6 only if unavailable in headless test env
-        import sys
-        import importlib
-        from unittest.mock import patch
 
-        class _FakeWidget:
-            clicked = types.SimpleNamespace(connect=lambda *_a, **_kw: None)
 
-            def __init__(self, *a, **kw):
-                pass
-            def __getattr__(self, _name):
-                return lambda *a, **kw: None
-
-        class _FakeComboBox(_FakeWidget):
-            def __init__(self, *a, **kw):
-                self._items = []
-                self._idx = 0
-            def addItem(self, label, val=None):
-                self._items.append((label, val))
-            def count(self):
-                return len(self._items)
-            def itemData(self, i):
-                return self._items[i][1]
-            def findData(self, val):
-                for i, (_l, d) in enumerate(self._items):
-                    if d == val:
-                        return i
-                return -1
-            def setCurrentIndex(self, idx):
-                self._idx = idx
-            def currentData(self):
-                return self._items[self._idx][1] if self._items else None
-
-        class _FakeCheckBox(_FakeWidget):
-            def __init__(self, *a, **kw):
-                self._checked = False
-            def setChecked(self, v):
-                self._checked = bool(v)
-            def isChecked(self):
-                return self._checked
-
-        class _FakeSpin(_FakeWidget):
-            def __init__(self, *a, **kw):
-                self._val = 0
-            def setValue(self, v):
-                self._val = v
-            def value(self):
-                return self._val
-
-        class _FakeKeySeq(_FakeWidget):
-            def __init__(self, *a, **kw):
-                self._s = ""
-            def setKeySequence(self, s):
-                self._s = str(s)
-            def keySequence(self):
-                return types.SimpleNamespace(toString=lambda *_a: self._s)
-
-        fake_qtwidgets = types.SimpleNamespace(
-            QCheckBox=_FakeCheckBox,
-            QComboBox=_FakeComboBox,
-            QDialog=_FakeWidget,
-            QDoubleSpinBox=_FakeSpin,
-            QFrame=_FakeWidget,
-            QHBoxLayout=_FakeWidget,
-            QKeySequenceEdit=_FakeKeySeq,
-            QLabel=_FakeWidget,
-            QPushButton=_FakeWidget,
-            QScrollArea=_FakeWidget,
-            QSpinBox=_FakeSpin,
-            QTabWidget=_FakeWidget,
-            QVBoxLayout=_FakeWidget,
-            QWidget=_FakeWidget,
-        )
-        fake_qtcore = types.SimpleNamespace(
-            Qt=types.SimpleNamespace(
-                AlignmentFlag=types.SimpleNamespace(
-                    AlignLeft=0, AlignTop=0, AlignRight=1, AlignVCenter=2
-                )
-            )
-        )
-
-        class _FakeQKeySequence:
-            SequenceFormat = types.SimpleNamespace(PortableText=0)
-
-            def __init__(self, s=""):
-                self._s = str(s)
-
-            def __str__(self):
-                return self._s
-
-        fake_qtgui = types.SimpleNamespace(QKeySequence=_FakeQKeySequence)
-        fake_pyside = types.SimpleNamespace(QtCore=fake_qtcore, QtGui=fake_qtgui, QtWidgets=fake_qtwidgets)
-
-        with patch.dict(
-            sys.modules,
-            {
-                "PySide6": fake_pyside,
-                "PySide6.QtCore": fake_qtcore,
-                "PySide6.QtGui": fake_qtgui,
-                "PySide6.QtWidgets": fake_qtwidgets,
-            },
-        ):
-            import importlib.util
-            import pathlib
-
-            sd_path = pathlib.Path(__file__).resolve().parent.parent / "ui" / "settings_dialog.py"
-            if not sd_path.is_file():
-                self.skipTest("Desktop PySide6 UI removed in Pi edition")
-            spec = importlib.util.spec_from_file_location("settings_dialog_isolated", sd_path)
-            assert spec is not None and spec.loader is not None
-            sd_mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(sd_mod)
-
-            # Build dialog instance and test Ev İçi (0.85), Dış Mekan (0.65), and reset default (0.65)
-            dlg = sd_mod.SettingsDialog({"pilot_max_capture_height_ratio": 0.85})
-            self.assertAlmostEqual(float(dlg.get_values()["pilot_max_capture_height_ratio"]), 0.85)
-            dlg._reset_defaults()
-            self.assertAlmostEqual(float(dlg.get_values()["pilot_max_capture_height_ratio"]), 0.65)
-            dlg._load_values({"pilot_max_capture_height_ratio": 0.85})
-            self.assertAlmostEqual(float(dlg.get_values()["pilot_max_capture_height_ratio"]), 0.85)
-
-            # Verify MainWindow._apply_settings_dict locks rth_approach_enabled=False for Ev İçi (>=0.75)
-            fake_mw = types.SimpleNamespace(
-                config=AppConfig(),
-                _safe_mode_enabled=True,
-                _rth_enabled=True,
-                _max_speed_pct=50,
-                wizard=types.SimpleNamespace(
-                    set_rth_enabled=lambda _v: None,
-                    speed_slider=types.SimpleNamespace(blockSignals=lambda _b: None, setValue=lambda _v: None),
-                    speed_lbl=types.SimpleNamespace(setText=lambda _t: None),
-                    set_rth_key_label=lambda _k: None,
-                ),
-                pd=types.SimpleNamespace(deadzone_x_px=0.0, deadzone_area_ratio=0.0, set_speed_limit=lambda _v: None),
-                dualsense=types.SimpleNamespace(
-                    deadzone=0.08, rth_hold_sec=1.0, bookmark_debounce_sec=0.5,
-                    estop_button_index=1, pilot_save_button_index=0, triangle_button_index=3, rth_button_index=9,
-                ),
-                estop_btn=types.SimpleNamespace(setText=lambda _t: None),
-                _apply_keybindings=lambda: None,
-                _save_calibration_profile=lambda: None,
-            )
-            # Replicate MainWindow._apply_settings_dict safety lock contract
-            vals_indoor = {"pilot_max_capture_height_ratio": 0.85, "rth_approach_enabled": True}
-            for k, v in vals_indoor.items():
-                setattr(fake_mw.config, k, v)
-            if float(fake_mw.config.pilot_max_capture_height_ratio) >= 0.75:
-                fake_mw.config.rth_approach_enabled = False
-            self.assertAlmostEqual(fake_mw.config.pilot_max_capture_height_ratio, 0.85)
-            self.assertFalse(fake_mw.config.rth_approach_enabled)
-
-    def test_bytetrack_reset_is_deferred_and_preserves_tracker_callbacks(self) -> None:
-        import numpy as np
-
-        class _FakeTrackerObj:
-            def __init__(self) -> None:
-                self.reset_called = False
-
-            def reset(self) -> None:
-                self.reset_called = True
-
-        class _FakeUltralyticsModel:
-            def __init__(self, initial_trackers) -> None:
-                self.predictor = types.SimpleNamespace(trackers=initial_trackers)
-                self.track_calls = 0
-
-            def track(self, _img, **_kw):
-                self.track_calls += 1
-                if hasattr(self.predictor, "trackers"):
-                    # Mirrors ultralytics: type(predictor.trackers[0]) raises IndexError if []
-                    _ = type(self.predictor.trackers[0])
-                else:
-                    self.predictor.trackers = [_FakeTrackerObj()]
-                return []
-
-        det_trk = _FakeTrackerObj()
-        pose_trk = _FakeTrackerObj()
-        det_m = _FakeUltralyticsModel([det_trk])
-        pose_m = _FakeUltralyticsModel([pose_trk])
-
-        vt = VisionTracker(AppConfig(), load_model=False)
-        vt._det_model = det_m  # type: ignore[assignment]
-        vt._pose_model = pose_m  # type: ignore[assignment]
-
-        # Switching mode must not mutate a predictor while inference may be running.
-        vt.set_active_model_mode("pose")
-        self.assertFalse(det_trk.reset_called)
-        self.assertFalse(pose_trk.reset_called)
-
-        frame = np.zeros((360, 640, 3), dtype=np.uint8)
-        res_ok = vt.update(frame, now=1.0)
-        self.assertEqual(res_ok.detections, [])
-        self.assertTrue(pose_trk.reset_called)
-        self.assertTrue(hasattr(pose_m.predictor, "trackers"))
-
-    def test_pilot_capture_indoor_vs_outdoor_isolation_and_antiflicker(self) -> None:
-        import numpy as np
-
-        class _CaptureConfFakeModel:
-            def __init__(self) -> None:
-                self.seen_conf = None
-
-            def track(self, _img, **kw):
-                self.seen_conf = kw.get("conf")
-                return []
-
-        # 1. Indoor mode (0.85): half-body (0.35*H), edge 0.015, luma 30, half-blur, conf=0.30
-        cfg_in = AppConfig(pilot_max_capture_height_ratio=0.85, blur_low_threshold=40.0)
-        vt_in = VisionTracker(cfg_in, load_model=False)
-        fake_m = _CaptureConfFakeModel()
-        vt_in._det_model = fake_m  # type: ignore[assignment]
-        vt_in.set_pilot_capture_mode(True)
-
-        frame = np.full((400, 800, 3), 100, dtype=np.uint8)
-        vt_in.update(frame, now=1.0)
-        self.assertAlmostEqual(float(fake_m.seen_conf or 0.0), 0.25)
-
-        vt_in._current_frame_luma = 30.0
-        vt_in._current_blur_score = 24.0  # >= 40 * 0.5 = 20.0
-        det_half = vision_mod.Detection(
-            11, 0, "Insan", 0.30, 340, 6, 460, 146  # y1=0.015*400, h=140=0.35*400
-        )
-        cand = vt_in.get_active_pilot_candidate(800, 400, detections=[det_half], now=2.0)
-        self.assertIsNotNone(cand)
-        self.assertEqual(cand.track_id, 11)  # type: ignore[union-attr]
-
-        # 0.75s anti-flicker keeps candidate for <= 0.75s when detections drop
-        cand_hold = vt_in.get_active_pilot_candidate(800, 400, detections=[], now=2.50)
-        self.assertIsNotNone(cand_hold)
-        self.assertEqual(cand_hold.track_id, 11)  # type: ignore[union-attr]
-        cand_expired = vt_in.get_active_pilot_candidate(800, 400, detections=[], now=2.80)
-        self.assertIsNone(cand_expired)
-
-        # 2. Outdoor mode (0.65): rejects 0.70*H, edge 0.02*H, luma 30, blur 24 with exact reasons
-        cfg_out = AppConfig(pilot_max_capture_height_ratio=0.65, blur_low_threshold=40.0)
-        vt_out = VisionTracker(cfg_out, load_model=False)
-        vt_out._current_frame_luma = 30.0
-        vt_out._current_blur_score = 24.0
-        det_close = vision_mod.Detection(21, 0, "Insan", 0.80, 300, 40, 450, 320)   # h=280=0.70*400
-        det_edge = vision_mod.Detection(22, 0, "Insan", 0.80, 300, 8, 450, 208)     # y1=0.02*400
-        det_light = vision_mod.Detection(23, 0, "Insan", 0.80, 300, 100, 450, 260)  # valid geom, low light/blur
-        valid_out, rejected_out = vt_out.get_pilot_candidate_diagnostics(
-            800, 400, detections=[det_close, det_edge, det_light]
-        )
-        self.assertEqual(valid_out, [])
-        reasons = {d.track_id: r for d, r in rejected_out}
-        self.assertEqual(reasons[21], "ÇOK YAKIN: Uzaklaşın")
-        self.assertEqual(reasons[22], "KADRAJ KENARI: Ortaya geçin")
-        self.assertEqual(reasons[23], "IŞIK/NETLİK DÜŞÜK")
-
-        # Valid outdoor lighting & blur accepts det_light
-        vt_out._current_frame_luma = 120.0
-        vt_out._current_blur_score = 60.0
-        valid_out2, _ = vt_out.get_pilot_candidate_diagnostics(800, 400, detections=[det_light])
-        self.assertEqual([d.track_id for d in valid_out2], [23])
 
 
     def test_ncnn_model_resolution_and_pt_fallback(self) -> None:

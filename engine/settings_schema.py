@@ -8,8 +8,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from config import AppConfig
 
 # Field definitions matching ui/settings_dialog.py and MainWindow._collect_settings_dict.
-# RTH/pilot fields are marked hidden=True so they stay out of the Web UI while
-# preserving full calibration_profile.json compatibility.
 SETTINGS_SCHEMA: List[Dict[str, Any]] = [
     # --- Tab: Uçuş & Kontrol ---
     {
@@ -192,26 +190,6 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
         "desc": "Uçuş telemetrisini, olay karelerini ve raporu logs/ klasörüne kaydeder.",
         "hidden": False,
     },
-    # --- Tab: Hibrit RTH ---
-    {"key": "rth_enabled", "tab": "Hibrit RTH", "type": "bool", "title": "Hibrit RTH Aktif", "desc": "Pilotu görsel olarak bulup yanında durma (RTH) özelliğini etkinleştirir.", "hidden": False},
-    {"key": "rth_climb_enabled", "tab": "Hibrit RTH", "type": "bool", "title": "Güvenli Tırmanış (CLIMB_SAFE)", "desc": "RTH başlarken engellerden uzaklaşmak için kısa süre yükselir (Safe Mode kapalıysa).", "hidden": False},
-    {"key": "rth_climb_duration_sec", "tab": "Hibrit RTH", "type": "double", "title": "Tırmanış Süresi (sn)", "desc": "RTH başında yukarı yükselme süresi.", "min": 0.3, "max": 3.0, "step": 0.1, "decimals": 2, "hidden": False},
-    {"key": "rth_climb_throttle_pct", "tab": "Hibrit RTH", "type": "double", "title": "Tırmanış Gaz Gücü", "desc": "RTH tırmanışında uygulanacak yukarı gaz oranı.", "min": 0.1, "max": 0.5, "step": 0.02, "decimals": 2, "hidden": False},
-    {"key": "rth_approach_enabled", "tab": "Hibrit RTH", "type": "bool", "title": "Görsel Yaklaşma (VISUAL_APPROACH)", "desc": "Pilot el kaldırmayla onaylanınca düşük hızda yanına doğru yaklaşır (Safe Mode kapalıysa).", "hidden": False},
-    {"key": "rth_approach_speed_pct", "tab": "Hibrit RTH", "type": "double", "title": "Yaklaşma İleri Hızı", "desc": "Pilota doğru yaklaşırken uygulanacak düşük ileri uçuş hızı oranı.", "min": 0.05, "max": 0.35, "step": 0.02, "decimals": 2, "hidden": False},
-    {"key": "rth_stop_height_ratio", "tab": "Hibrit RTH", "type": "double", "title": "Durma Boy Oranı", "desc": "Kayıtlı pilot boyunun kaç katına ulaşınca duracağını belirler.", "min": 0.4, "max": 1.2, "step": 0.05, "decimals": 2, "hidden": False},
-    {"key": "rth_max_person_height_frame_ratio", "tab": "Hibrit RTH", "type": "double", "title": "Maksimum Ekran Boy Oranı", "desc": "Pilot ekran yüksekliğinin bu oranını geçerse güvenlik için yaklaşmayı durdurur.", "min": 0.25, "max": 0.85, "step": 0.05, "decimals": 2, "hidden": False},
-    {"key": "rth_approach_lost_max_frames", "tab": "Hibrit RTH", "type": "int", "title": "Yaklaşma Kayıp Kare Eşiği", "desc": "Yaklaşırken kaç ardışık kare pilot görülmezse anında duracağını belirler.", "min": 1, "max": 20, "hidden": False},
-    {"key": "rth_step_scan_steps", "tab": "Hibrit RTH", "type": "int", "title": "Tarama Adım Sayısı", "desc": "Yerinde 360° taramanın kaç dön-dur adımında yapılacağı.", "min": 1, "max": 24, "hidden": False},
-    {"key": "rth_step_scan_turn_sec", "tab": "Hibrit RTH", "type": "double", "title": "Adım Dönüş Süresi (sn)", "desc": "Her tarama adımında kameranın dönme süresi.", "min": 0.2, "max": 2.0, "step": 0.05, "decimals": 2, "hidden": False},
-    {"key": "rth_step_scan_dwell_sec", "tab": "Hibrit RTH", "type": "double", "title": "Adım Bekleme Süresi (sn)", "desc": "Her dönüşten sonra sabit durup pilotu arama süresi.", "min": 0.3, "max": 3.0, "step": 0.05, "decimals": 2, "hidden": False},
-    {"key": "rth_step_scan_yaw_pct", "tab": "Hibrit RTH", "type": "double", "title": "Tarama Dönüş Hızı", "desc": "Adımlı tarama sırasındaki yaw dönüş hızı oranı.", "min": 0.1, "max": 0.5, "step": 0.02, "decimals": 2, "hidden": False},
-    {"key": "rth_scan_direction", "tab": "Hibrit RTH", "type": "combo", "title": "Tarama Yönü", "desc": "RTH taramasında kameranın döneceği yön.", "options": [{"label": "Sağa (+1)", "value": 1}, {"label": "Sola (-1)", "value": -1}], "hidden": False},
-    {"key": "rth_wrist_hold_sec", "tab": "Hibrit RTH", "type": "double", "title": "El Kaldırma Onay Süresi (sn)", "desc": "Pilotun iki elini omuz üstünde tutması gereken kesintisiz onay süresi.", "min": 0.2, "max": 2.0, "step": 0.05, "decimals": 2, "hidden": False},
-    {"key": "rth_max_total_duration_sec", "tab": "Hibrit RTH", "type": "double", "title": "RTH Maksimum Süre (sn)", "desc": "RTH toplam süresi bu sınırı aşarsa güvenlik için havada durur.", "min": 10.0, "max": 90.0, "step": 2.0, "decimals": 1, "hidden": False},
-    {"key": "pilot_home_hsv_min_corr", "tab": "Hibrit RTH", "type": "double", "title": "Pilot Renk Eşleşme Eşiği", "desc": "Kayıtlı pilot kıyafet rengi benzerlik eşiği (yüksek = daha katı).", "min": 0.2, "max": 0.9, "step": 0.05, "decimals": 2, "hidden": False},
-    {"key": "pilot_aspect_tolerance", "tab": "Hibrit RTH", "type": "double", "title": "Pilot En-Boy Oranı Toleransı", "desc": "Aday kutusunun en-boy oranı farkı için izin verilen tolerans.", "min": 0.1, "max": 0.8, "step": 0.05, "decimals": 2, "hidden": False},
-    {"key": "pilot_max_capture_height_ratio", "tab": "Hibrit RTH", "type": "combo", "title": "Pilot Tanıma Uzaklığı", "desc": "Dronun seni kaydedebilmesi için ne kadar uzakta durman gerektiğini belirler.", "options": [{"label": "Dış Mekan — Normal Mesafe (Önerilen)", "value": 0.65}, {"label": "Ev İçi — Yakın Mesafe Testi", "value": 0.85}], "hidden": False},
     # --- Tab: Güvenlik & Tuşlar ---
     {
         "key": "ui_watchdog_timeout_sec",
@@ -270,18 +248,6 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
         "hidden": False,
     },
     {
-        "key": "dualsense_rth_hold_sec",
-        "tab": "Güvenlik & Tuşlar",
-        "type": "double",
-        "title": "DualSense RTH Basılı Tutma (sn)",
-        "desc": "DualSense RTH tuşuna basılı tutmanız gereken süre.",
-        "min": 0.2,
-        "max": 2.0,
-        "step": 0.05,
-        "decimals": 2,
-        "hidden": False,
-    },
-    {
         "key": "dualsense_bookmark_debounce_sec",
         "tab": "Güvenlik & Tuşlar",
         "type": "double",
@@ -318,29 +284,11 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
         "hidden": False,
     },
     {
-        "key": "key_rth_toggle",
-        "tab": "Güvenlik & Tuşlar",
-        "type": "key",
-        "title": "Klavye: Hibrit RTH Başlat / İptal",
-        "desc": "DualSense olmadan bilgisayardan Hibrit RTH başlatıp iptal eden klavye tuşu.",
-        "hidden": False,
-    },
-    {
         "key": "dualsense_estop_button",
         "tab": "Güvenlik & Tuşlar",
         "type": "int",
-        "title": "DualSense: Acil Durdur / RTH İptal (İndeks)",
-        "desc": "SDL2 tuş indeksi (varsayılan 1 = Circle/B). RTH'de kilitsiz iptal, takipte acil durdur.",
-        "min": 0,
-        "max": 15,
-        "hidden": False,
-    },
-    {
-        "key": "dualsense_pilot_save_button",
-        "tab": "Güvenlik & Tuşlar",
-        "type": "int",
-        "title": "DualSense: Pilot Kaydet (İndeks)",
-        "desc": "SDL2 tuş indeksi (varsayılan 2 = Square/X). Seçili pilot adayını HOME LOCKED yapar.",
+        "title": "DualSense: Acil Durdur (İndeks)",
+        "desc": "SDL2 tuş indeksi (varsayılan 1 = Circle/B). Takipte acil durdurur.",
         "min": 0,
         "max": 15,
         "hidden": False,
@@ -351,16 +299,6 @@ SETTINGS_SCHEMA: List[Dict[str, Any]] = [
         "type": "int",
         "title": "DualSense: Kara Kutu Yer İmi (İndeks)",
         "desc": "SDL2 tuş indeksi (varsayılan 3 = Triangle/Y). Olay kaydı (bookmark) işaretler.",
-        "min": 0,
-        "max": 15,
-        "hidden": False,
-    },
-    {
-        "key": "dualsense_rth_button",
-        "tab": "Güvenlik & Tuşlar",
-        "type": "int",
-        "title": "DualSense: Hibrit RTH Başlat / İptal (İndeks)",
-        "desc": "SDL2 tuş indeksi (varsayılan 9 = L1). Basılı tutarak RTH başlatır veya iptal eder.",
         "min": 0,
         "max": 15,
         "hidden": False,

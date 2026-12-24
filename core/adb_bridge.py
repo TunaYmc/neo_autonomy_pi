@@ -68,7 +68,7 @@ class ADBBridge:
         self._scrcpy_ctrl_proc: Optional[subprocess.Popen[str]] = None
         self._scrcpy_ctrl_sock: Optional[socket.socket] = None
         self._scrcpy_ctrl_port: Optional[int] = None
-        self._scrcpy_ctrl_failed: bool = False
+        self._scrcpy_ctrl_next_retry_ts: float = 0.0
         self._scrcpy_ctrl_starting: bool = False
         self._scrcpy_last_left: Tuple[int, int] = (0, 0)
         self._scrcpy_last_right: Tuple[int, int] = (0, 0)
@@ -710,12 +710,16 @@ class ADBBridge:
                     pass
             self._scrcpy_ctrl_proc = None
 
+    def reset_control_bridge_retry(self) -> None:
+        with self._lock:
+            self._scrcpy_ctrl_next_retry_ts = 0.0
+
     def start_scrcpy_control_bridge(self) -> bool:
         """Start lightweight control-only `scrcpy-server` for non-root 2-finger touch."""
         with self._lock:
             if self._scrcpy_ctrl_sock is not None:
                 return True
-            if self._scrcpy_ctrl_failed or self._scrcpy_ctrl_starting:
+            if time.monotonic() < self._scrcpy_ctrl_next_retry_ts or self._scrcpy_ctrl_starting:
                 return False
             self._scrcpy_ctrl_starting = True
 
@@ -730,7 +734,7 @@ class ADBBridge:
         found = self._find_scrcpy_server_and_version()
         if found is None:
             with self._lock:
-                self._scrcpy_ctrl_failed = True
+                self._scrcpy_ctrl_next_retry_ts = time.monotonic() + 3.0
             return False
 
         server_path, version = found
@@ -745,7 +749,7 @@ class ADBBridge:
             )
             if push_res.returncode != 0:
                 with self._lock:
-                    self._scrcpy_ctrl_failed = True
+                    self._scrcpy_ctrl_next_retry_ts = time.monotonic() + 3.0
                 return False
 
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tmp_s:
@@ -763,7 +767,7 @@ class ADBBridge:
             )
             if fwd_res.returncode != 0:
                 with self._lock:
-                    self._scrcpy_ctrl_failed = True
+                    self._scrcpy_ctrl_next_retry_ts = time.monotonic() + 3.0
                 return False
 
             cmd = self._adb_cmd(
@@ -823,7 +827,7 @@ class ADBBridge:
                     self._scrcpy_ctrl_proc = proc
                     self._scrcpy_ctrl_port = port
                     self._cleanup_scrcpy_control_locked()
-                    self._scrcpy_ctrl_failed = True
+                    self._scrcpy_ctrl_next_retry_ts = time.monotonic() + 3.0
                 return False
 
             threading.Thread(
@@ -841,7 +845,7 @@ class ADBBridge:
             print(f"[ADB-ERR] scrcpy kontrol koprusu baslatilamadi: {exc}")
             with self._lock:
                 self._cleanup_scrcpy_control_locked()
-                self._scrcpy_ctrl_failed = True
+                self._scrcpy_ctrl_next_retry_ts = time.monotonic() + 3.0
             return False
 
     def send_dual_touch(

@@ -992,66 +992,20 @@ class CenterLockTests(unittest.TestCase):
             finally:
                 eng.shutdown()
 
-    def test_rth_and_pilot_profile_lifecycle(self) -> None:
+    def test_removed_rth_commands_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            eng, _adb, tr, _src, _iw, _hw = _make_engine(tmp)
-            tr.pilot_profile = None  # type: ignore[attr-defined]
-            tr.set_pilot_capture_mode = lambda active: None  # type: ignore[attr-defined]
-            tr.capture_pilot_profile = lambda: (None, "Aday yok")  # type: ignore[attr-defined]
-            tr.clear_pilot_profile = lambda: None  # type: ignore[attr-defined]
-            tr.get_active_pilot_candidate = lambda fw, fh, dets: None  # type: ignore[attr-defined]
-            tr.set_active_model_mode = lambda mode: None  # type: ignore[attr-defined]
-            acks: List[CommandAck] = []
-            eng.add_ack_listener(acks.append)
+            eng, _adb, _tr, _src, _iw, _hw = _make_engine(tmp)
             try:
-                eng.step_tick()
-                # 1. RTH blocked when rth_enabled is False
-                eng.enqueue_command(Command(1, "set_rth_enabled", {"enabled": False}))
-                eng.enqueue_command(Command(2, "toggle_rth", {}))
-                eng.step_tick()
-                self.assertEqual(acks[-1].cmd_id, 2)
-                self.assertFalse(acks[-1].ok)
-                self.assertEqual(acks[-1].reason, "rth_blocked")
-
-                # 2. Enable RTH + calibrate joysticks + start RTH
-                eng.enqueue_command(Command(3, "set_rth_enabled", {"enabled": True}))
-                eng.enqueue_command(Command(4, "calibrate_side", {"side": "LEFT"}))
-                eng.enqueue_command(Command(5, "canvas_click", {"fx": 280.0, "fy": 520.0, "fw": 1280, "fh": 720}))
-                eng.enqueue_command(Command(6, "calibrate_side", {"side": "RIGHT"}))
-                eng.enqueue_command(Command(7, "canvas_click", {"fx": 1000.0, "fy": 520.0, "fw": 1280, "fh": 720}))
-                eng.enqueue_command(Command(8, "toggle_rth", {}))
-                eng.step_tick()
-                self.assertEqual(acks[-1].cmd_id, 8)
-                self.assertTrue(acks[-1].ok)
-                snap = eng.get_state_snapshot()
-                self.assertTrue(snap["rth"]["enabled"])
-                self.assertTrue(snap["rth"]["active"])
-                self.assertIn(snap["rth"]["state"], ("CLIMB_SAFE", "STEP_SCAN"))
-                self.assertEqual(eng._loop_error_count, 0)
-
-                # 3. Cancel RTH cleanly
-                eng.enqueue_command(Command(9, "toggle_rth", {}))
-                eng.step_tick()
-                snap2 = eng.get_state_snapshot()
-                self.assertFalse(snap2["rth"]["active"])
-                self.assertEqual(snap2["rth"]["stop_reason"], "USER_CANCEL")
-
-                # 4. Pilot capture mode & save/reset commands
-                eng.enqueue_command(Command(10, "set_pilot_capture_mode", {"active": True}))
-                eng.step_tick()
-                self.assertTrue(eng.get_state_snapshot()["rth"]["pilot_capture_mode"])
-                eng.enqueue_command(Command(11, "pilot_save", {}))
-                eng.step_tick()
-                self.assertFalse(acks[-1].ok)
-                eng.enqueue_command(Command(12, "pilot_reset", {}))
-                eng.step_tick()
-                self.assertTrue(acks[-1].ok)
+                for name in ("set_rth_enabled", "toggle_rth", "set_pilot_capture_mode", "pilot_save", "pilot_reset"):
+                    ack = eng._handle_command(Command(1, name, {}))
+                    self.assertFalse(ack.ok)
+                    self.assertEqual(ack.reason, "unknown_command")
+                self.assertNotIn("rth", eng.get_state_snapshot())
             finally:
                 eng.shutdown()
 
     def test_real_core_classes_run_loop_follow_circle_manual_rth_and_deadzone(self) -> None:
         import threading
-        from core.rth_controller import RTHController
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg = AppConfig()
@@ -1104,7 +1058,6 @@ class CenterLockTests(unittest.TestCase):
                 dualsense=_FakeDualSense(),  # type: ignore[arg-type]
                 health=HealthGuard(cfg),
                 blackbox=BlackBoxRecorder(cfg),
-                rth=RTHController(cfg),
                 frame_source=src,
                 demo_source=_FakeDemoSource(),  # type: ignore[arg-type]
                 capture_worker=_FakeCaptureWorker(),  # type: ignore[arg-type]
@@ -1196,20 +1149,10 @@ class CenterLockTests(unittest.TestCase):
                 eng.step_tick()
                 self.assertFalse(eng._is_tracking)
 
-                # RTH lifecycle with real RTHController
-                eng.enqueue_command(Command(11, "set_rth_enabled", {"enabled": True}))
-                eng.enqueue_command(Command(12, "toggle_rth", {}))
-                eng.step_tick()
-                self.assertTrue(eng.get_state_snapshot()["rth"]["active"])
-                eng.enqueue_command(Command(13, "toggle_rth", {}))
-                eng.step_tick()
-                self.assertFalse(eng.get_state_snapshot()["rth"]["active"])
-                self.assertEqual(eng._loop_error_count, 0)
             finally:
                 eng.shutdown()
 
     def test_long_running_3000_ticks_bounded_queues_coasting_vehicle_and_estop(self) -> None:
-        from core.rth_controller import RTHController
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg = AppConfig()
@@ -1258,7 +1201,6 @@ class CenterLockTests(unittest.TestCase):
                 dualsense=_FakeDualSense(),  # type: ignore[arg-type]
                 health=HealthGuard(cfg),
                 blackbox=BlackBoxRecorder(cfg),
-                rth=RTHController(cfg),
                 frame_source=src,
                 demo_source=_FakeDemoSource(),  # type: ignore[arg-type]
                 capture_worker=_FakeCaptureWorker(),  # type: ignore[arg-type]
@@ -1749,33 +1691,11 @@ class CenterLockTests(unittest.TestCase):
                 eng.step_tick()
                 self.assertFalse(eng._is_tracking)
 
-                # After 20ms anchor settle + S-curve ramp, Pitch moves forward (touch_y < 520) while Roll=0, Yaw=0, Throttle=0
                 for _ in range(12):
-                    time.sleep(0.025)
                     eng.step_tick()
-                self.assertTrue(eng._pretrack_pitch_active)
-                last_l, last_r, _, _ = adb.dual_calls[-1]  # type: ignore[attr-defined]
-                self.assertEqual(last_l, (280, 520))
-                self.assertEqual(last_r[0], 1000)
-                self.assertLess(last_r[1], 520)
-
-                # 3. Target arrives at new setpoint -> Pitch stops & touch releases (HOVER)
-                iw.next_res = TrackResult(
-                    detections=[det],
-                    locked_target=det,
-                    track_state="LOCKED",
-                    target_lost=False,
-                    missing_duration_sec=0.0,
-                    smooth_cx=det.cx,
-                    smooth_cy=det.cy,
-                    smooth_area=float(tr.target_area),
-                    smooth_height=float(tr.target_height),
-                    frame_ts=time.monotonic(),
-                    seq=3,
-                )
-                eng.step_tick()
-                self.assertFalse(eng._pretrack_pitch_active)
-                self.assertGreaterEqual(len(adb.release_calls), 1)
+                self.assertEqual(adb.dual_calls, [])
+                self.assertEqual(adb.single_calls, [])
+                self.assertFalse(eng._is_tracking)
             finally:
                 eng.shutdown()
 

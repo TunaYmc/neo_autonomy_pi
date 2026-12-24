@@ -261,43 +261,9 @@ html, body {
 .btn-accent { background: rgba(10, 132, 255, 0.2); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .btn-ok { background: rgba(48, 209, 88, 0.2); border-color: rgba(48, 209, 88, 0.6); color: var(--ok); font-weight: 600; }
 .btn-tracking { background: var(--warn); border-color: var(--warn); color: #111; font-weight: 700; }
-.btn-rth { background: var(--card-alt); border-color: var(--border); color: var(--text); font-weight: 600; }
-.btn-rth-ready { background: rgba(10, 132, 255, 0.2); border-color: rgba(10, 132, 255, 0.55); color: #64B5FF; font-weight: 600; }
-.btn-rth-active { background: var(--crit); border-color: var(--crit); color: #fff; font-weight: 700; }
 .btn-danger-outline { border-color: rgba(255, 69, 58, 0.45); color: var(--crit); }
 
-.pilot-colors {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-height: 20px;
-}
-.pilot-swatch {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--card-alt);
-  border: 1px solid var(--border);
-  font-size: 11px;
-  color: var(--text);
-}
-.pilot-swatch-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  display: inline-block;
-}
-.rth-status-line {
-  padding: 6px 9px;
-  border-radius: var(--radius-sm);
-  background: rgba(10, 132, 255, 0.12);
-  border: 1px solid rgba(10, 132, 255, 0.3);
-  font-size: 11.5px;
-  color: var(--text);
-}
+
 
 .btn-estop {
   width: 100%;

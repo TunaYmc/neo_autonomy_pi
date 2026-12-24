@@ -36,9 +36,6 @@ class DualSenseGuard:
         triangle_button_index: int = 3,
         bookmark_debounce_sec: float = 0.5,
         estop_button_index: int = 1,
-        pilot_save_button_index: int = 2,
-        rth_button_index: int = 9,
-        rth_hold_sec: float = 0.80,
     ) -> None:
         self._on_override = on_override_triggered
         self._on_manual_sticks = on_manual_sticks
@@ -48,12 +45,11 @@ class DualSenseGuard:
         self.bookmark_debounce_sec = bookmark_debounce_sec
         # SDL2 DualSense mapping: 0=Cross/A, 1=Circle/B, 2=Square/X, 3=Triangle/Y
         self.estop_button_index = estop_button_index
-        self.pilot_save_button_index = pilot_save_button_index
-        self.rth_button_index = rth_button_index
-        self.rth_hold_sec = max(0.1, float(rth_hold_sec))
 
         self.joystick: Optional[Any] = None
         self._evdev_device: Optional[Any] = None
+        self._evdev_axes = [0.0, 0.0, 0.0, 0.0]
+        self._evdev_next_scan = 0.0
         self._no_backend_warned: bool = False
         self._connected: bool = False
         self._override_latched: bool = False
@@ -63,11 +59,6 @@ class DualSenseGuard:
         self._last_bookmark_ts: float = 0.0
         self._estop_pending: bool = False
         self._prev_estop_pressed: bool = False
-        self._pilot_save_pending: bool = False
-        self._prev_pilot_save_pressed: bool = False
-        self._rth_hold_start_ts: Optional[float] = None
-        self._rth_wait_release: bool = False
-        self._rth_hold_pending: bool = False
         self._disconnect_pending: bool = False
         self._autonomous_active: bool = False
         self._manual_was_active: bool = False
@@ -88,15 +79,18 @@ class DualSenseGuard:
                         name_l = (dev.name or "").lower()
                         if "dualsense" in name_l or "wireless controller" in name_l or "sony" in name_l:
                             self._evdev_device = dev
+                            for index, code in enumerate((evdev.ecodes.ABS_X, evdev.ecodes.ABS_Y, evdev.ecodes.ABS_RX, evdev.ecodes.ABS_RY)):
+                                info = dev.absinfo(code)
+                                self._evdev_axes[index] = self._normalize_evdev_axis(info.value, info)
                             with self._lock:
                                 self._connected = True
                             print(f"[DUALSENSE] evdev ile baglandi: {dev.name}")
                             return
+                        dev.close()
                 except Exception:
+                    if self._evdev_device is not None:
+                        self._evdev_device.close()
                     self._evdev_device = None
-            if not self._no_backend_warned:
-                self._no_backend_warned = True
-                print("[DUALSENSE] Uyari: pygame/evdev bulunamadi veya kol yok; kolsuz modda devam ediliyor.")
             self.joystick = None
             with self._lock:
                 self._connected = False
@@ -197,49 +191,9 @@ class DualSenseGuard:
                 return True
             return False
 
-    def process_pilot_save_button(self, pressed: bool) -> bool:
-        """Detect rising-edge Square/X button press for explicit pilot profile save."""
-        triggered = False
-        if pressed and not self._prev_pilot_save_pressed:
-            with self._lock:
-                self._pilot_save_pending = True
-            triggered = True
-        self._prev_pilot_save_pressed = pressed
-        return triggered
 
-    def consume_pilot_save_event(self) -> bool:
-        with self._lock:
-            if self._pilot_save_pending:
-                self._pilot_save_pending = False
-                return True
-            return False
 
-    def process_rth_button(self, pressed: bool, now: Optional[float] = None) -> bool:
-        """Detect L1 hold (>= rth_hold_sec) with physical release latch to prevent re-trigger."""
-        ts = time.monotonic() if now is None else float(now)
-        if not pressed:
-            self._rth_hold_start_ts = None
-            self._rth_wait_release = False
-            return False
-        if self._rth_wait_release:
-            return False
-        if self._rth_hold_start_ts is None:
-            self._rth_hold_start_ts = ts
-            return False
-        if (ts - self._rth_hold_start_ts) >= self.rth_hold_sec:
-            self._rth_wait_release = True
-            self._rth_hold_start_ts = None
-            with self._lock:
-                self._rth_hold_pending = True
-            return True
-        return False
 
-    def consume_rth_hold_event(self) -> bool:
-        with self._lock:
-            if self._rth_hold_pending:
-                self._rth_hold_pending = False
-                return True
-            return False
 
     def _log_pressed_buttons_on_connect(self) -> None:
         if self.joystick is None:
@@ -287,11 +241,76 @@ class DualSenseGuard:
                 self._override_pending = True
         return (override_fired, (lx, ly, rx, ry), is_active_manual)
 
+    @staticmethod
+    def _normalize_evdev_axis(value: int, info: Any) -> float:
+        span = float(info.max - info.min)
+        if span <= 0:
+            return 0.0
+        return max(-1.0, min(1.0, 2.0 * (value - info.min) / span - 1.0))
+
+    def _poll_evdev(self) -> Tuple[float, float, float, float, bool]:
+        if evdev is None:
+            return (0.0, 0.0, 0.0, 0.0, False)
+        now = time.monotonic()
+        if self._evdev_device is None:
+            if now >= self._evdev_next_scan:
+                self._evdev_next_scan = now + 2.0
+                self._init_pygame_and_joystick()
+            if self._evdev_device is None:
+                return (0.0, 0.0, 0.0, 0.0, False)
+        dev = self._evdev_device
+        ec = evdev.ecodes
+        axis_codes = (ec.ABS_X, ec.ABS_Y, ec.ABS_RX, ec.ABS_RY)
+        try:
+            try:
+                for event in dev.read():
+                    if event.type == ec.EV_ABS and event.code in axis_codes:
+                        idx = axis_codes.index(event.code)
+                        self._evdev_axes[idx] = self._normalize_evdev_axis(event.value, dev.absinfo(event.code))
+                    elif event.type == ec.EV_KEY:
+                        if event.code == ec.BTN_EAST:
+                            self.process_estop_button(bool(event.value))
+                        elif event.code == ec.BTN_NORTH:
+                            self.process_bookmark_button(bool(event.value))
+            except BlockingIOError:
+                pass
+            override, axes, manual = self.process_stick_sample(tuple(self._evdev_axes))
+            if override and self._on_override is not None:
+                self._on_override()
+            with self._lock:
+                auto = self._autonomous_active
+            if not auto:
+                if manual or self._manual_was_active:
+                    self._manual_was_active = manual
+                    if self._on_manual_sticks is not None:
+                        self._on_manual_sticks(*axes, manual)
+            return (*axes, manual)
+        except OSError:
+            try:
+                dev.close()
+            except OSError:
+                pass
+            self._evdev_device = None
+            self._evdev_next_scan = now + 2.0
+            self._evdev_axes = [0.0, 0.0, 0.0, 0.0]
+            with self._lock:
+                self._connected = False
+                self._disconnect_pending = True
+                self._latest_axes = (0.0, 0.0, 0.0, 0.0)
+                self._latest_manual_active = False
+            self._override_latched = False
+            self._prev_estop_pressed = False
+            self._prev_triangle_pressed = False
+            if self._manual_was_active and self._on_manual_sticks is not None:
+                self._on_manual_sticks(0.0, 0.0, 0.0, 0.0, False)
+            self._manual_was_active = False
+            return (0.0, 0.0, 0.0, 0.0, False)
+
     def poll(self) -> Tuple[float, float, float, float, bool]:
         """Pump SDL2 events and read DualSense sticks on the Main Thread (33 ms)."""
         self._poll_counter += 1
         if pygame is None:
-            return (0.0, 0.0, 0.0, 0.0, False)
+            return self._poll_evdev()
         try:
             pygame.event.pump()
             count = pygame.joystick.get_count()
@@ -349,25 +368,11 @@ class DualSenseGuard:
                         if self.estop_button_index < num_btns
                         else False
                     )
-                    pilot_save_pressed = (
-                        bool(self.joystick.get_button(self.pilot_save_button_index))
-                        if self.pilot_save_button_index < num_btns
-                        else False
-                    )
-                    rth_pressed = (
-                        bool(self.joystick.get_button(self.rth_button_index))
-                        if self.rth_button_index < num_btns
-                        else False
-                    )
                 except Exception:
                     tri_pressed = False
                     estop_pressed = False
-                    pilot_save_pressed = False
-                    rth_pressed = False
                 self.process_bookmark_button(tri_pressed)
                 self.process_estop_button(estop_pressed)
-                self.process_pilot_save_button(pilot_save_pressed)
-                self.process_rth_button(rth_pressed)
 
                 if override_fired and self._on_override is not None:
                     self._on_override()

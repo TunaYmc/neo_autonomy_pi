@@ -293,6 +293,7 @@ class HealthPollWorker:
                 self._last_logged_dev_state = dev_state
                 print(f"[ADB-DURUM] Cihaz durumu: {dev_state}")
             if phone_ok and not self._adb_probed:
+                self._adb.reset_control_bridge_retry()
                 with self._lock:
                     self._latest_status = (
                         True,
@@ -311,11 +312,15 @@ class HealthPollWorker:
                 self._adb.query_screen_rotation()
                 self._adb_probed = True
             elif phone_ok:
+                if not self._adb.supports_dual_touch:
+                    self._adb.start_scrcpy_control_bridge()
                 self._rot_poll_counter += 1
                 if self._rot_poll_counter >= 2:
                     self._rot_poll_counter = 0
                     self._adb.query_screen_rotation()
             elif not phone_ok:
+                if self._adb_probed:
+                    self._adb.reset_control_bridge_retry()
                 self._adb_probed = False
                 self._rot_poll_counter = 0
             ds_ok = self._dualsense.is_connected()

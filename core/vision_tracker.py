@@ -26,13 +26,7 @@ from engine.detector import (
     ensure_ncnn_model,
     resolve_model_path as _resolve_detector_model_path,
 )
-from core.pilot_profile import (
-    PilotProfile,
-    build_pilot_profile,
-    diagnose_pilot_candidates,
-    filter_pilot_candidates,
-    select_default_pilot_candidate,
-)
+
 
 
 def compute_inference_scale(
@@ -257,6 +251,7 @@ class VisionTracker:
 
     def __init__(self, config: Optional[AppConfig] = None, load_model: bool = True) -> None:
         self.config = config or AppConfig()
+        self.config.enable_pose_model = False
         self.device = self._select_device()
         if self.device == "cpu":
             configure_cpu_threads(
@@ -264,15 +259,9 @@ class VisionTracker:
                 torch_module=torch,
             )
         self._det_model: Optional[YOLO] = None
-        self._pose_model: Optional[YOLO] = None
         self._active_model_mode: str = "det"
         self._models_warmed_up: bool = False
         self._warmup_thread: Optional[threading.Thread] = None
-        self._pilot_profile: Optional[PilotProfile] = None
-        self._selected_pilot_candidate: Optional[Detection] = None
-        self._pilot_capture_mode: bool = False
-        self._pilot_cand_cache: Optional[Detection] = None
-        self._pilot_cand_cache_ts: float = 0.0
         self._lock = threading.RLock()
         self._model_load_lock = threading.Lock()
 
@@ -294,6 +283,7 @@ class VisionTracker:
 
         # Hybrid appearance lock (75% inner core HSV histogram + visual fallback + 2D Kalman)
         self._kalman = _Kalman2D()
+        self._last_kalman_ts: Optional[float] = None
         self._target_hist: Optional[np.ndarray] = None
         self._hybrid_tracker = None
         self._visual_fallback_start_ts: Optional[float] = None
@@ -323,7 +313,7 @@ class VisionTracker:
 
     @property
     def _model(self) -> Optional[YOLO]:
-        return self._pose_model if self._active_model_mode == "pose" else self._det_model
+        return self._det_model
 
     @_model.setter
     def _model(self, value: Optional[YOLO]) -> None:
@@ -341,14 +331,7 @@ class VisionTracker:
     @property
     def models_ready(self) -> bool:
         """Return True when required YOLO weights are loaded (pose optional on Pi)."""
-        if bool(getattr(self.config, "enable_pose_model", False)):
-            return self._det_model is not None and self._pose_model is not None
         return self._det_model is not None
-
-    @property
-    def pilot_profile(self) -> Optional[PilotProfile]:
-        with self._lock:
-            return self._pilot_profile
 
     @staticmethod
     def _select_device(torch_module=None) -> str:
@@ -368,7 +351,7 @@ class VisionTracker:
     def _load_single_yolo(self, model_path: str) -> YOLO:
         model_file = Path(str(model_path))
         if model_file.is_dir():
-            model = YOLO(str(model_file), task="pose" if "pose" in model_file.name else "detect")
+            model = YOLO(str(model_file), task="detect")
             return model
         model = YOLO(model_path)
         ckpt = getattr(model, "ckpt_path", None) or model_path
@@ -387,7 +370,7 @@ class VisionTracker:
         auto_export = bool(getattr(self.config, "ncnn_auto_export", True))
         imgsz = int(getattr(self.config, "inference_imgsz", 320))
         models_dir = getattr(self.config, "models_dir", "models")
-        enable_pose = bool(getattr(self.config, "enable_pose_model", False))
+        self.config.enable_pose_model = False
 
         det_path = ensure_ncnn_model(
             self.config.yolo_model_path,
@@ -397,22 +380,10 @@ class VisionTracker:
             auto_export=auto_export,
             yolo_cls=YOLO,
         )
-        pose_path = None
-        if enable_pose:
-            pose_path = ensure_ncnn_model(
-                self.config.yolo_pose_model_path,
-                use_ncnn=use_ncnn,
-                imgsz=imgsz,
-                models_dir=models_dir,
-                auto_export=auto_export,
-                yolo_cls=YOLO,
-            )
         with self._model_load_lock:
             if self._det_model is None:
                 self._det_model = self._load_single_yolo(det_path)
-            if enable_pose and pose_path is not None and self._pose_model is None:
-                self._pose_model = self._load_single_yolo(pose_path)
-        print(f"[VISION] YOLOv8 cihazi: {self.device.upper()} (det={det_path}, pose={pose_path or 'disabled'})")
+        print(f"[VISION] YOLOv8 cihazi: {self.device.upper()} (det={det_path})")
 
     def warmup_models_async(self) -> None:
         """Warm up both detection and pose models with dummy frames off the UI thread."""
@@ -428,7 +399,7 @@ class VisionTracker:
                 else nullcontext()
             )
             with inf_ctx:
-                for model in (self._det_model, self._pose_model):
+                for model in (self._det_model,):
                     if model is None:
                         continue
                     try:
@@ -473,134 +444,13 @@ class VisionTracker:
 
     def set_active_model_mode(self, mode: str) -> None:
         """Switch active model pointer ('det' <-> 'pose') and reset ByteTrack/target lock."""
-        if mode not in ("det", "pose"):
+        if mode != "det":
             raise ValueError(f"Unsupported model mode: {mode}")
         with self._lock:
             if self._active_model_mode != mode:
                 self._active_model_mode = mode
                 self.clear_target()
                 self._bytetrack_reset_pending = True
-
-    def set_pilot_capture_mode(self, active: bool) -> None:
-        """Enable/disable Pilot Capture Mode (lowers conf to 0.25 and enables 0.75s anti-flicker)."""
-        with self._lock:
-            self._pilot_capture_mode = bool(active)
-            if not self._pilot_capture_mode:
-                self._pilot_cand_cache = None
-                self._pilot_cand_cache_ts = 0.0
-
-    def get_pilot_candidate_diagnostics(
-        self, frame_w: int, frame_h: int, detections: Optional[List[Detection]] = None
-    ) -> Tuple[List[Detection], List[Tuple[Detection, str]]]:
-        with self._lock:
-            dets = list(detections) if detections is not None else list(self._last_detections)
-            luma = self._current_frame_luma
-            blur = self._current_blur_score
-        return diagnose_pilot_candidates(
-            dets,
-            frame_w,
-            frame_h,
-            blur,
-            luma,
-            blur_low_threshold=self.config.blur_low_threshold,
-            max_capture_height_ratio=self.config.pilot_max_capture_height_ratio,
-        )
-
-    def get_pilot_candidates(
-        self, frame_w: int, frame_h: int, detections: Optional[List[Detection]] = None
-    ) -> List[Detection]:
-        cands, _ = self.get_pilot_candidate_diagnostics(frame_w, frame_h, detections=detections)
-        return cands
-
-    def get_active_pilot_candidate(
-        self,
-        frame_w: int,
-        frame_h: int,
-        detections: Optional[List[Detection]] = None,
-        now: Optional[float] = None,
-    ) -> Optional[Detection]:
-        ts = time.monotonic() if now is None else float(now)
-        cands = self.get_pilot_candidates(frame_w, frame_h, detections=detections)
-        with self._lock:
-            sel = self._selected_pilot_candidate
-            capture_mode = self._pilot_capture_mode
-            if cands:
-                chosen: Optional[Detection] = None
-                if sel is not None:
-                    chosen = next(
-                        (c for c in cands if c.track_id == sel.track_id and c.track_id >= 0),
-                        None,
-                    )
-                if chosen is None:
-                    chosen = select_default_pilot_candidate(cands, frame_w)
-                self._pilot_cand_cache = chosen
-                self._pilot_cand_cache_ts = ts
-                return chosen
-            if (
-                capture_mode
-                and self._pilot_cand_cache is not None
-                and (ts - self._pilot_cand_cache_ts) <= 0.75
-            ):
-                return self._pilot_cand_cache
-            self._pilot_cand_cache = None
-            return None
-
-    def select_pilot_candidate_at(
-        self,
-        x: float,
-        y: float,
-        frame_w: int = 0,
-        frame_h: int = 0,
-        detections: Optional[List[Detection]] = None,
-    ) -> Optional[Detection]:
-        """Select a pilot candidate by clicking inside its bounding box."""
-        if frame_w > 0 and frame_h > 0:
-            cands = self.get_pilot_candidates(frame_w, frame_h, detections=detections)
-        else:
-            with self._lock:
-                dets = list(detections) if detections is not None else list(self._last_detections)
-            cands = [d for d in dets if d.cls_id == 0]
-        hits = [d for d in cands if d.x1 <= x <= d.x2 and d.y1 <= y <= d.y2]
-        if not hits:
-            return None
-        chosen = min(hits, key=lambda d: d.area)
-        with self._lock:
-            self._selected_pilot_candidate = chosen
-        return chosen
-
-    def is_pilot_too_close(self, det: Detection, frame_h: int) -> bool:
-        if frame_h <= 0:
-            return False
-        return det.height > (float(frame_h) * float(self.config.pilot_max_capture_height_ratio))
-
-    def capture_pilot_profile(
-        self,
-        det: Optional[Detection] = None,
-        frame: Optional[np.ndarray] = None,
-        frame_h: int = 0,
-    ) -> Tuple[Optional[PilotProfile], str]:
-        """Save in-memory PilotProfile on explicit user action; reject if too close."""
-        with self._lock:
-            src_frame = frame if frame is not None else self._last_frame
-            if src_frame is None or getattr(src_frame, "ndim", 0) != 3:
-                return (None, "Görüntü karesi hazır değil.")
-            fh, fw = src_frame.shape[:2]
-            eff_h = frame_h if frame_h > 0 else fh
-            cand = det if det is not None else self.get_active_pilot_candidate(fw, eff_h)
-            if cand is None:
-                return (None, "Uygun pilot adayı bulunamadı.")
-            if self.is_pilot_too_close(cand, eff_h):
-                return (None, "Pilot kameraya çok yakın; biraz geri çekilin.")
-            prof = build_pilot_profile(src_frame, cand, eff_h)
-            if prof is None:
-                return (None, "Pilot renk profili çıkarılamadı.")
-            self._pilot_profile = prof
-            return (prof, "")
-
-    def clear_pilot_profile(self) -> None:
-        with self._lock:
-            self._pilot_profile = None
-            self._selected_pilot_candidate = None
 
     def set_ema_alphas(self, alpha_pos: float, alpha_area: float) -> None:
         with self._lock:
@@ -645,6 +495,7 @@ class VisionTracker:
             self._roi_mode = False
             self._csrt_tracker = None
             self._kalman.reset()
+            self._last_kalman_ts = None
             self._target_hist = None
             self._hybrid_tracker = None
             self._visual_fallback_start_ts = None
@@ -698,6 +549,7 @@ class VisionTracker:
             self._visual_fallback_start_ts = None
             self._in_kalman_coast = False
             self._kalman.init_state(chosen.cx, chosen.cy)
+            self._last_kalman_ts = self._last_seen_ts
             self._target_hist = self._extract_hsv_hist(
                 self._last_frame, chosen.x1, chosen.y1, chosen.x2, chosen.y2
             )
@@ -759,6 +611,7 @@ class VisionTracker:
                 self._visual_fallback_start_ts = None
                 self._in_kalman_coast = False
                 self._kalman.init_state(best_det.cx, best_det.cy)
+                self._last_kalman_ts = self._last_seen_ts
                 src_frame = frame if frame is not None else self._last_frame
                 self._target_hist = self._extract_hsv_hist(
                     src_frame, best_det.x1, best_det.y1, best_det.x2, best_det.y2
@@ -797,6 +650,8 @@ class VisionTracker:
             self._vel_x = 0.0
             self._vel_y = 0.0
             self._last_seen_ts = time.monotonic()
+            self._kalman.init_state(self._smooth_cx, self._smooth_cy)
+            self._last_kalman_ts = self._last_seen_ts
             return Detection(
                 track_id=self._ROI_TRACK_ID,
                 cls_id=-1,
@@ -935,12 +790,12 @@ class VisionTracker:
             return self.evaluate_detections(detections_roi, now=now)
 
         with self._lock:
-            active_model = self._pose_model if self._active_model_mode == "pose" else self._det_model
+            active_model = self._det_model
             active_mode = self._active_model_mode
         if active_model is None:
             self.load_model()
             with self._lock:
-                active_model = self._pose_model if self._active_model_mode == "pose" else self._det_model
+                active_model = self._det_model
                 active_mode = self._active_model_mode
         assert active_model is not None
 
@@ -970,10 +825,7 @@ class VisionTracker:
             self._current_blur_score = blur_score
             has_locked = self.locked_track_id is not None
             in_coast = self._in_kalman_coast
-            capture_mode = self._pilot_capture_mode
-            if capture_mode:
-                eff_conf = 0.25
-            elif has_locked and extreme_luma:
+            if has_locked and extreme_luma:
                 eff_conf = float(self.config.yolo_min_conf_gated)
             else:
                 eff_conf = float(self.config.yolo_conf_threshold)
@@ -995,7 +847,7 @@ class VisionTracker:
                 box_h / max(1e-6, scale_y),
             )
 
-        classes_arg = [0] if active_mode == "pose" else list(self.config.yolo_classes)
+        classes_arg = list(self.config.yolo_classes)
         # Run track() unlocked so model switches on UI thread are never blocked by inference
         inf_ctx = (
             torch.inference_mode()
@@ -1330,6 +1182,7 @@ class VisionTracker:
     def _update_visible_locked(
         self, target: Detection, current_ts: float, force_hybrid_init: bool = False
     ) -> None:
+        self._last_kalman_ts = current_ts
         if self._smooth_cx is None or self._smooth_cy is None or self._smooth_area is None:
             self._smooth_cx = target.cx
             self._smooth_cy = target.cy
@@ -1484,7 +1337,10 @@ class VisionTracker:
             lin_cx = base_cx + (self._vel_x * missing_sec * decay)
             lin_cy = base_cy + (self._vel_y * missing_sec * decay)
             if self._kalman.initialized:
-                k_cx, k_cy = self._kalman.predict(max(0.01, min(0.1, missing_sec)))
+                prev_ts = self._last_kalman_ts if self._last_kalman_ts is not None else self._last_seen_ts
+                step_dt = max(0.005, min(0.1, current_ts - prev_ts)) if prev_ts is not None else 0.033
+                self._last_kalman_ts = current_ts
+                k_cx, k_cy = self._kalman.predict(step_dt)
                 pred_cx = 0.5 * k_cx + 0.5 * lin_cx + ego_px
                 pred_cy = 0.5 * k_cy + 0.5 * lin_cy
             else:
