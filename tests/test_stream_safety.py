@@ -65,6 +65,8 @@ class EngineStopSafetyTest(unittest.TestCase):
             eng._is_tracking = True
             adb.release_touch = lambda emergency=False: False
             eng.on_controller_disconnected()
+            self.assertTrue(eng._is_tracking)  # State mutation waits for the engine thread.
+            eng.step_tick()
             self.assertFalse(eng._is_tracking)
             self.assertIn('başarısız', eng._critical_overlay)
             eng.on_controller_reconnected()
@@ -81,6 +83,8 @@ class EngineStopSafetyTest(unittest.TestCase):
                 raise OSError('connection lost')
             adb.release_touch = fail
             eng.on_controller_disconnected()
+            self.assertTrue(eng._is_tracking)  # State mutation waits for the engine thread.
+            eng.step_tick()
             self.assertFalse(eng._is_tracking)
             self.assertIn('başarısız', eng._critical_overlay)
             eng.shutdown()

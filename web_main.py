@@ -196,6 +196,23 @@ def _signal_handler(_signum, _frame) -> None:  # noqa: ANN001
             pass
 
 
+def _configure_pi_stream_defaults(cfg: AppConfig, headless: bool) -> None:
+    """Apply headless defaults and optional explicit process environment overrides."""
+    for name, attr, headless_default, minimum in (
+        ("NEO_SCRCPY_MAX_SIZE", "scrcpy_max_size", 960, 160),
+        ("NEO_SCRCPY_MAX_FPS", "scrcpy_max_fps", 30, 1),
+        ("NEO_NCNN_THREADS", "ncnn_threads", 3, 1),
+    ):
+        raw = os.environ.get(name)
+        if headless:
+            setattr(cfg, attr, headless_default)
+        if raw:
+            try:
+                setattr(cfg, attr, max(minimum, int(raw)))
+            except ValueError:
+                pass
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     global _ACTIVE_ENGINE, _LOCK_PATH
     parser = argparse.ArgumentParser(description="Neo Autonomy Web Kontrol Arayüzü")
@@ -272,6 +289,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     port = int(cli_args.port) if int(cli_args.port) > 0 else _find_free_port(bind_host)
     token = (cli_args.token or os.environ.get("NEO_WEB_TOKEN") or "").strip() or generate_session_token()
     cfg = AppConfig()
+    _configure_pi_stream_defaults(cfg, headless_active)
     env_imgsz = os.environ.get("NEO_INFERENCE_IMGSZ")
     if env_imgsz:
         try:
@@ -286,6 +304,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             bitrate=cfg.scrcpy_bitrate,
             max_fps=cfg.scrcpy_max_fps,
             device_serial=cfg.adb_device_serial,
+            stale_timeout_sec=cfg.frame_freeze_timeout_sec,
         )
         if headless_active:
             engine.frame_source = direct_src

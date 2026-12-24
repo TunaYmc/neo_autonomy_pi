@@ -199,6 +199,9 @@ class SystemMetricsSampler:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._win_state = _WindowsSamplerState()
+        self._linux_prev_wall: Optional[float] = None
+        self._linux_prev_cpu: Optional[float] = None
+        self._linux_sample_lock = threading.Lock()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -215,12 +218,45 @@ class SystemMetricsSampler:
             self._thread.join(timeout=1.5)
         self._thread = None
 
+    def _sample_linux_proc(self) -> Tuple[float, float]:
+        """Read process CPU deltas and RSS without spawning a process."""
+        base = "/proc/self" if self._pid == os.getpid() else f"/proc/{self._pid}"
+        with self._linux_sample_lock:
+            with open(f"{base}/stat", "r", encoding="utf-8") as fh:
+                stat = fh.read()
+            closing = stat.rfind(")")
+            if closing < 0:
+                raise ValueError("invalid proc stat")
+            fields = stat[closing + 1:].split()
+            ticks = int(fields[11]) + int(fields[12])
+            cpu_seconds = ticks / float(os.sysconf("SC_CLK_TCK"))
+            rss_kb = None
+            with open(f"{base}/status", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        rss_kb = float(line.split()[1])
+                        break
+            if rss_kb is None:
+                raise ValueError("missing VmRSS")
+            now = time.monotonic()
+            cpu_pct = 0.0
+            if self._linux_prev_wall is not None and self._linux_prev_cpu is not None and now > self._linux_prev_wall:
+                cpu_pct = max(0.0, (cpu_seconds - self._linux_prev_cpu) / (now - self._linux_prev_wall) * 100.0)
+            self._linux_prev_wall, self._linux_prev_cpu = now, cpu_seconds
+            return (round(cpu_pct, 1), round(max(0.0, rss_kb) / 1024.0, 1))
+
     def sample_once(self) -> SystemMetrics:
         """Collect one measurement synchronously (called from background thread)."""
         if sys.platform == "win32":
             cpu, ram_mb, sys_ram = self._win_state.sample()
         else:
-            cpu, ram_mb = _sample_posix_ps(self._pid)
+            if sys.platform.startswith("linux"):
+                try:
+                    cpu, ram_mb = self._sample_linux_proc()
+                except (OSError, ValueError, IndexError, ZeroDivisionError):
+                    cpu, ram_mb = _sample_posix_ps(self._pid)
+            else:
+                cpu, ram_mb = _sample_posix_ps(self._pid)
             if sys.platform == "darwin":
                 sys_ram = _sample_darwin_sys_ram_pct()
             else:

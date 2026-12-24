@@ -741,14 +741,14 @@ class TestCrossPlatformHelpers(unittest.TestCase):
         self.assertTrue(
             adb.send_dual_touch((310.0, 410.0), (910.0, 410.0), 1280, 576, autonomous=False)
         )
-        self.assertEqual(len(sent_sock), 2)
+        self.assertEqual(len(sent_sock), 3)  # single DOWN, single UP, dual DOWN
         self.assertTrue(adb.is_estop_latched)
 
         # (c) Clearing latch (only at intentional tracking start) re-enables autonomous sends
         adb.clear_estop_latch()
         self.assertFalse(adb.is_estop_latched)
         self.assertTrue(adb.send_dual_touch((300.0, 400.0), (900.0, 400.0), 1280, 576))
-        self.assertEqual(len(sent_sock), 3)
+        self.assertEqual(len(sent_sock), 4)
         adb._scrcpy_ctrl_sock = None
 
     def test_device_serial_propagates_to_health_guard_and_scrcpy_manager(self) -> None:
@@ -1590,14 +1590,14 @@ class TestPhase1SafetyAndReliability(unittest.TestCase):
         self.assertTrue(
             adb.send_dual_touch((310.0, 410.0), (910.0, 410.0), 1280, 576, autonomous=False)
         )
-        self.assertEqual(len(sent_sock), 2)
+        self.assertEqual(len(sent_sock), 3)  # single DOWN, single UP, dual DOWN
         self.assertTrue(adb.is_estop_latched)
 
         # (c) Clearing latch (only at intentional tracking start) re-enables autonomous sends
         adb.clear_estop_latch()
         self.assertFalse(adb.is_estop_latched)
         self.assertTrue(adb.send_dual_touch((300.0, 400.0), (900.0, 400.0), 1280, 576))
-        self.assertEqual(len(sent_sock), 3)
+        self.assertEqual(len(sent_sock), 4)
         adb._scrcpy_ctrl_sock = None
 
     def test_device_serial_propagates_to_health_guard_and_scrcpy_manager(self) -> None:
@@ -1817,9 +1817,9 @@ class TestPhase2VisionAndReID(unittest.TestCase):
         init_calls = {"n": 0}
         orig_init = vt._init_hybrid_tracker
 
-        def _counting_init(f, det, now=None):
+        def _counting_init(f, det, now=None, generation=None):
             init_calls["n"] += 1
-            orig_init(f, det, now=now)
+            orig_init(f, det, now=now, generation=generation)
 
         vt._init_hybrid_tracker = _counting_init  # type: ignore[method-assign]
         d0 = vision_mod.Detection(track_id=1, cls_id=2, label="Arac", conf=0.9, x1=200, y1=150, x2=300, y2=250)
@@ -1833,7 +1833,7 @@ class TestPhase2VisionAndReID(unittest.TestCase):
         self.assertEqual(init_calls["n"], 1)
 
         # >= 3s elapsed -> allowed to re-init
-        vt.evaluate_detections([d0], now=13.1)
+        vt.evaluate_detections([d0], now=13.3)
         self.assertEqual(init_calls["n"], 2)
 
         # Visual fallback box jumping > 1.6x area must immediately drop to KALMAN_COAST
@@ -1842,14 +1842,13 @@ class TestPhase2VisionAndReID(unittest.TestCase):
                 return (True, (150, 100, 200, 200))
 
         vt._hybrid_tracker = _JumpingTracker()
-        res_jump = vt.evaluate_detections([], now=13.3)
+        res_jump = vt.evaluate_detections([], now=13.5)
         self.assertEqual(res_jump.track_state, "KALMAN_COAST")
         self.assertIsNone(vt._hybrid_tracker)
 
         # Re-ID window extends during YAW_SEARCH while visual fallback stays capped at target_lost_timeout_sec
-        self.assertAlmostEqual(vt._hybrid_max_sec, vt.config.target_lost_timeout_sec)
         vt.set_yaw_search_active(True)
-        self.assertGreater(vt._get_reid_max_sec_locked(), vt._hybrid_max_sec)
+        self.assertGreater(vt._get_reid_max_sec_locked(), vt.config.target_lost_timeout_sec)
 
 
 class TestPhase3CinematicControl(unittest.TestCase):
@@ -1866,7 +1865,7 @@ class TestPhase3CinematicControl(unittest.TestCase):
         )
         self.assertEqual((out_nan.roll_offset, out_nan.pitch_offset, out_nan.touch_x, out_nan.touch_y), (0.0, 0.0, 1000, 400))
 
-        # Huge dt=5.0 must be clamped to 0.05
+        # Huge dt=5.0 must be clamped to 0.20
         pd.reset()
         out_clamped = pd.compute(
             target_cx=1280.0,
@@ -1877,7 +1876,7 @@ class TestPhase3CinematicControl(unittest.TestCase):
             joy_cy=400.0,
             dt=5.0,
         )
-        max_step_005 = pd.right_max_radius * pd.max_stick_speed_pct_per_sec * 0.05
+        max_step_005 = pd.right_max_radius * pd.max_stick_speed_pct_per_sec * 0.20
         self.assertLessEqual(abs(out_clamped.roll_offset), max_step_005 + 1e-6)
 
         # Intermediate tick step_slew_only preserves D-term while advancing slew

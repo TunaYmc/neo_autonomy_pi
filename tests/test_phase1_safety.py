@@ -46,6 +46,7 @@ def test_evdev_sticks_override_buttons_and_disconnect():
     device = MagicMock(name='DualSense')
     device.name = 'DualSense Wireless Controller'
     device.absinfo.return_value = info
+    device.capabilities.return_value = {ec.EV_ABS: [ec.ABS_X, ec.ABS_Y, ec.ABS_RX, ec.ABS_RY], ec.EV_KEY: [ec.BTN_EAST]}
     device.read.side_effect = [
         [SimpleNamespace(type=ec.EV_ABS, code=ec.ABS_RX, value=255),
          SimpleNamespace(type=ec.EV_KEY, code=ec.BTN_EAST, value=1),
@@ -61,6 +62,7 @@ def test_evdev_sticks_override_buttons_and_disconnect():
         assert guard.consume_override_event()
         assert guard.consume_estop_event()
         assert guard.consume_bookmark_event()
+        assert device.absinfo.call_count == 4
         assert guard.poll() == (0.0, 0.0, 0.0, 0.0, False)
         assert guard.consume_disconnect_event()
         assert not guard.is_connected()
@@ -99,3 +101,48 @@ def test_pose_disabled_and_old_settings_ignored(tmp_path):
                 raise AssertionError('pose mode must be rejected')
         finally:
             engine.shutdown()
+
+
+def test_evdev_selects_only_gamepad_and_skips_broken_interfaces():
+    ec = SimpleNamespace(EV_ABS=3, EV_KEY=1, ABS_X=0, ABS_Y=1, ABS_RX=3, ABS_RY=4, BTN_EAST=305, BTN_NORTH=307)
+    info = SimpleNamespace(min=0, max=255, value=128)
+    touchpad = MagicMock()
+    touchpad.name = 'Sony DualSense Wireless Controller Touchpad'
+    motion = MagicMock()
+    motion.name = 'Sony DualSense Wireless Controller Motion Sensors'
+    malformed = MagicMock()
+    malformed.name = 'Sony DualSense Wireless Controller'
+    malformed.capabilities.side_effect = OSError('device disappeared')
+    wrong_caps = MagicMock()
+    wrong_caps.name = 'Sony DualSense Wireless Controller'
+    wrong_caps.capabilities.return_value = {ec.EV_ABS: [ec.ABS_X, ec.ABS_Y], ec.EV_KEY: [ec.BTN_EAST]}
+    bad_abs = MagicMock()
+    bad_abs.name = 'Sony DualSense Wireless Controller'
+    bad_abs.capabilities.return_value = {ec.EV_ABS: [ec.ABS_X, ec.ABS_Y, ec.ABS_RX, ec.ABS_RY], ec.EV_KEY: [ec.BTN_EAST]}
+    bad_abs.absinfo.side_effect = OSError('axis unavailable')
+    gamepad = MagicMock()
+    gamepad.name = 'Sony DualSense Wireless Controller'
+    gamepad.capabilities.return_value = {
+        ec.EV_ABS: [(ec.ABS_X, info), ec.ABS_Y, (ec.ABS_RX, info), ec.ABS_RY],
+        ec.EV_KEY: [(ec.BTN_EAST, None), ec.BTN_NORTH],
+    }
+    gamepad.absinfo.return_value = info
+    gamepad.read.return_value = [SimpleNamespace(type=ec.EV_ABS, code=ec.ABS_RX, value=255)]
+    devices = {'touch': touchpad, 'motion': motion, 'broken': malformed, 'wrong': wrong_caps, 'bad_abs': bad_abs, 'gamepad': gamepad}
+    def open_device(path):
+        if path == 'unavailable':
+            raise PermissionError('permission denied')
+        return devices[path]
+    fake = SimpleNamespace(ecodes=ec, list_devices=lambda: ['touch', 'motion', 'unavailable', 'broken', 'wrong', 'bad_abs', 'gamepad'], InputDevice=open_device)
+    with patch.object(ds_module, 'pygame', None), patch.object(ds_module, 'evdev', fake):
+        guard = ds_module.DualSenseGuard()
+        try:
+            assert guard.is_connected() and guard._evdev_device is gamepad
+            for dev in (touchpad, motion, malformed, wrong_caps, bad_abs):
+                dev.close.assert_called_once_with()
+            gamepad.close.assert_not_called()
+            assert guard.poll()[2] == 1.0
+            assert guard.poll()[2] == 1.0
+            assert gamepad.absinfo.call_count == 4
+        finally:
+            guard.stop()

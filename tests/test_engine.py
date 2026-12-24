@@ -1100,7 +1100,7 @@ class CenterLockTests(unittest.TestCase):
                 eng.enqueue_command(Command(6, "set_flight_mode", {"mode": "CIRCLE"}))
                 eng.enqueue_command(Command(7, "set_orbit_params", {"direction": 1, "speed_pct": 0.25}))
                 eng.enqueue_command(Command(8, "toggle_tracking", {}))
-                for seq_i in range(2, 15):
+                for seq_i in range(2, 25):
                     iw.next_res = TrackResult(
                         detections=[det],
                         locked_target=det,
@@ -1123,7 +1123,7 @@ class CenterLockTests(unittest.TestCase):
 
                 # Switch to CIRCLE Left (-1)
                 eng.enqueue_command(Command(9, "set_orbit_params", {"direction": -1, "speed_pct": 0.25}))
-                for seq_i in range(15, 40):
+                for seq_i in range(25, 55):
                     iw.next_res = TrackResult(
                         detections=[det],
                         locked_target=det,

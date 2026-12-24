@@ -174,14 +174,20 @@ class _Kalman2D:
         self.cy, self.vy, self._py = self._predict_1d(self.cy, self.vy, self._py, safe_dt)
         return (self.cx, self.cy)
 
-    def update(self, cx: float, cy: float, dt: float = 0.033) -> Tuple[float, float]:
+    def correct(self, cx: float, cy: float) -> Tuple[float, float]:
+        """Apply a measurement without advancing the state a second time."""
         if not self.initialized:
             self.init_state(cx, cy)
             return (self.cx, self.cy)
-        self.predict(dt)
         self.cx, self.vx, self._px = self._update_1d(self.cx, self.vx, self._px, float(cx))
         self.cy, self.vy, self._py = self._update_1d(self.cy, self.vy, self._py, float(cy))
         return (self.cx, self.cy)
+
+    def update(self, cx: float, cy: float, dt: float = 0.033) -> Tuple[float, float]:
+        if self.initialized:
+            self.predict(dt)
+        return self.correct(cx, cy)
+
 
 
 class _TemplateROITracker:
@@ -280,15 +286,20 @@ class VisionTracker:
         # Optional CSRT visual ROI tracker when user draws a box over non-YOLO objects
         self._roi_mode: bool = False
         self._csrt_tracker = None
+        self._roi_size: Optional[Tuple[int, int]] = None
+        self._pending_roi_init = None
 
         # Hybrid appearance lock (75% inner core HSV histogram + visual fallback + 2D Kalman)
         self._kalman = _Kalman2D()
         self._last_kalman_ts: Optional[float] = None
         self._target_hist: Optional[np.ndarray] = None
         self._hybrid_tracker = None
+        self._hybrid_size: Optional[Tuple[int, int]] = None
+        self._hybrid_generation = 0
+        self._pending_hybrid_init = None
+        self._hybrid_op_lock = threading.Lock()
         self._visual_fallback_start_ts: Optional[float] = None
         self._last_hybrid_init_ts: float = 0.0
-        self._hybrid_max_sec: float = float(self.config.target_lost_timeout_sec)
         self._yaw_search_active: bool = False
         self._in_kalman_coast: bool = False
         self._current_frame_luma: float = 120.0
@@ -494,10 +505,15 @@ class VisionTracker:
             self._vel_y = 0.0
             self._roi_mode = False
             self._csrt_tracker = None
+            self._roi_size = None
+            self._pending_roi_init = None
             self._kalman.reset()
             self._last_kalman_ts = None
             self._target_hist = None
             self._hybrid_tracker = None
+            self._hybrid_size = None
+            self._hybrid_generation += 1
+            self._pending_hybrid_init = None
             self._visual_fallback_start_ts = None
             self._last_hybrid_init_ts = 0.0
             self._in_kalman_coast = False
@@ -523,14 +539,20 @@ class VisionTracker:
             hits = [
                 det
                 for det in candidates
-                if det.x1 <= x <= det.x2 and det.y1 <= y <= det.y2
+                if det.track_id >= 0 and det.x1 <= x <= det.x2 and det.y1 <= y <= det.y2
             ]
             if not hits:
                 return None
 
             chosen = min(hits, key=lambda d: d.area)
+            self._hybrid_generation += 1
+            self._hybrid_tracker = None
+            self._hybrid_size = None
+            self._pending_hybrid_init = None
             self._roi_mode = False
             self._csrt_tracker = None
+            self._pending_roi_init = None
+            self._roi_size = None
             self.locked_track_id = chosen.track_id
             self.base_target_area = chosen.area
             self.target_area = chosen.area
@@ -553,7 +575,7 @@ class VisionTracker:
             self._target_hist = self._extract_hsv_hist(
                 self._last_frame, chosen.x1, chosen.y1, chosen.x2, chosen.y2
             )
-            self._init_hybrid_tracker(self._last_frame, chosen, now=self._last_seen_ts)
+            self._pending_hybrid_init = (self._last_frame, chosen, self._last_seen_ts, self._hybrid_generation)
             return chosen
 
     def select_roi(
@@ -578,6 +600,8 @@ class VisionTracker:
             best_det: Optional[Detection] = None
             best_overlap = 0.50
             for det in candidates:
+                if det.track_id < 0:
+                    continue
                 ix1 = max(rx1, det.x1)
                 iy1 = max(ry1, det.y1)
                 ix2 = min(rx2, det.x2)
@@ -591,8 +615,14 @@ class VisionTracker:
                     best_det = det
 
             if best_det is not None:
+                self._hybrid_generation += 1
+                self._hybrid_tracker = None
+                self._hybrid_size = None
+                self._pending_hybrid_init = None
                 self._roi_mode = False
                 self._csrt_tracker = None
+                self._pending_roi_init = None
+                self._roi_size = None
                 self.locked_track_id = best_det.track_id
                 self.base_target_area = best_det.area
                 self.target_area = best_det.area
@@ -616,24 +646,25 @@ class VisionTracker:
                 self._target_hist = self._extract_hsv_hist(
                     src_frame, best_det.x1, best_det.y1, best_det.x2, best_det.y2
                 )
-                self._init_hybrid_tracker(src_frame, best_det, now=self._last_seen_ts)
+                self._pending_hybrid_init = (src_frame, best_det, self._last_seen_ts, self._hybrid_generation)
                 return best_det
 
             src_frame = frame if frame is not None else self._last_frame
             if src_frame is None:
                 return None
-            tracker = self._create_csrt_tracker()
-            if tracker is None:
-                return None
-
             fh, fw = src_frame.shape[:2]
             bx = max(0, min(fw - 2, int(round(rx1))))
             by = max(0, min(fh - 2, int(round(ry1))))
             bw = max(2, min(fw - bx, int(round(rw))))
             bh = max(2, min(fh - by, int(round(rh))))
-            tracker.init(src_frame, (bx, by, bw, bh))
 
-            self._csrt_tracker = tracker
+            self._hybrid_generation += 1
+            self._hybrid_tracker = None
+            self._hybrid_size = None
+            self._pending_hybrid_init = None
+            self._csrt_tracker = None
+            self._roi_size = None
+            self._pending_roi_init = (src_frame, (bx, by, bw, bh), self._hybrid_generation)
             self._roi_mode = True
             self.locked_track_id = self._ROI_TRACK_ID
             self.base_target_area = float(bw * bh)
@@ -669,8 +700,7 @@ class VisionTracker:
 
     def set_ego_motion_px(self, px: float) -> None:
         """Feed yaw-induced horizontal pixel shift ONLY to Kalman search prediction."""
-        with self._lock:
-            self._ego_motion_px = float(px) if math.isfinite(float(px)) else 0.0
+        self._ego_motion_px = float(px) if math.isfinite(float(px)) else 0.0
 
     def _get_reid_max_sec_locked(self) -> float:
         base = float(self.config.target_lost_timeout_sec)
@@ -751,10 +781,38 @@ class VisionTracker:
         cand_hist = self._extract_hsv_hist(self._last_frame, det.x1, det.y1, det.x2, det.y2)
         return self._compare_hsv_hist(self._target_hist, cand_hist) >= 0.40
 
+    def _run_pending_roi_init(self) -> None:
+        with self._lock:
+            pending = self._pending_roi_init
+            self._pending_roi_init = None
+        if pending is None:
+            return
+        frame, box, generation = pending
+        fh, fw = frame.shape[:2]
+        width = min(fw, max(1, min(640, int(self.config.inference_max_width_px))))
+        height = max(1, round(fh * width / fw))
+        sx, sy = width / float(fw), height / float(fh)
+        scaled = cv2.resize(frame, (width, height)) if (width, height) != (fw, fh) else frame
+        x, y, w, h = box
+        scaled_box = (round(x * sx), round(y * sy), max(2, round(w * sx)), max(2, round(h * sy)))
+        try:
+            tracker = self._create_csrt_tracker()
+            ok = tracker is not None and tracker.init(scaled, scaled_box) is not False
+        except Exception:
+            tracker, ok = None, False
+        with self._lock:
+            if generation == self._hybrid_generation and self._roi_mode and self.locked_track_id == self._ROI_TRACK_ID:
+                if ok:
+                    self._csrt_tracker = tracker
+                    self._roi_size = (width, height)
+                else:
+                    self.clear_target()
+
     def update(
         self, frame: np.ndarray, now: Optional[float] = None, frame_ts: Optional[float] = None
     ) -> TrackResult:
         """Run CSRT ROI tracker (if active) or YOLOv8n (imgsz=480) + ByteTrack."""
+        self._run_pending_roi_init()
         with self._lock:
             self._last_frame = frame
             self._current_frame_ts = (
@@ -764,6 +822,8 @@ class VisionTracker:
             )
             roi_active = self._roi_mode and self._csrt_tracker is not None
             csrt = self._csrt_tracker
+            roi_size = self._roi_size
+            roi_generation = self._hybrid_generation
 
         if roi_active and csrt is not None:
             luma, blur = self._compute_luma_blur(frame)
@@ -771,10 +831,21 @@ class VisionTracker:
                 self._current_frame_luma = luma
                 self._current_blur_score = blur
                 self._current_conf_thresh = float(self.config.yolo_conf_threshold)
-            ok, bbox = csrt.update(frame)
+            fh, fw = frame.shape[:2]
+            width, height = roi_size if roi_size is not None else (fw, fh)
+            roi_frame = cv2.resize(frame, (width, height)) if (width, height) != (fw, fh) else frame
+            try:
+                ok, bbox = csrt.update(roi_frame)
+            except Exception:
+                ok, bbox = False, (0, 0, 0, 0)
+            with self._lock:
+                still_current = (roi_generation == self._hybrid_generation and self._roi_mode and
+                                 self._csrt_tracker is csrt and self.locked_track_id == self._ROI_TRACK_ID)
             detections_roi: List[Detection] = []
-            if ok:
+            if ok and still_current:
                 bx, by, bw, bh = [float(v) for v in bbox]
+                bx, bw = bx * fw / width, bw * fw / width
+                by, bh = by * fh / height, bh * fh / height
                 detections_roi.append(
                     Detection(
                         track_id=self._ROI_TRACK_ID,
@@ -1000,30 +1071,77 @@ class VisionTracker:
             return 0.0
 
     def _init_hybrid_tracker(
-        self, frame: Optional[np.ndarray], det: Detection, now: Optional[float] = None
+        self, frame: Optional[np.ndarray], det: Detection, now: Optional[float] = None,
+        generation: Optional[int] = None,
     ) -> None:
-        """Initialize visual fallback tracker on the 75% core of a YOLO detection."""
+        """Create the visual fallback on a bounded frame without holding the state lock."""
         if not self._is_bgr_frame(frame):
-            self._hybrid_tracker = None
             return
         assert frame is not None
-        fh, fw = frame.shape[:2]
-        w = max(8.0, det.width)
-        h = max(8.0, det.height)
-        bx = max(0, min(fw - 4, int(round(det.x1 + w * 0.125))))
-        by = max(0, min(fh - 4, int(round(det.y1 + h * 0.125))))
-        bw = max(4, min(fw - bx, int(round(w * 0.75))))
-        bh = max(4, min(fh - by, int(round(h * 0.75))))
-        tracker = self._create_csrt_tracker()
-        if tracker is not None:
-            try:
-                tracker.init(frame, (bx, by, bw, bh))
-                self._hybrid_tracker = tracker
-                self._last_hybrid_init_ts = time.monotonic() if now is None else now
+        with self._lock:
+            gen = self._hybrid_generation if generation is None else generation
+            if gen != self._hybrid_generation or self.locked_track_id != det.track_id:
                 return
-            except Exception:
-                pass
-        self._hybrid_tracker = None
+        fh, fw = frame.shape[:2]
+        max_width = max(1, min(640, int(self.config.inference_max_width_px)))
+        width = min(fw, max_width)
+        height = max(1, round(fh * width / fw))
+        sx, sy = width / float(fw), height / float(fh)
+        scaled = cv2.resize(frame, (width, height)) if (width, height) != (fw, fh) else frame
+        w, h = max(8.0, det.width) * sx, max(8.0, det.height) * sy
+        bx = max(0, min(width - 4, int(round(det.x1 * sx + w * 0.125))))
+        by = max(0, min(height - 4, int(round(det.y1 * sy + h * 0.125))))
+        bw = max(4, min(width - bx, int(round(w * 0.75))))
+        bh = max(4, min(height - by, int(round(h * 0.75))))
+        tracker = self._create_csrt_tracker()
+        try:
+            with self._hybrid_op_lock:
+                ok = tracker is not None and tracker.init(scaled, (bx, by, bw, bh)) is not False
+        except Exception:
+            ok = False
+        with self._lock:
+            if gen == self._hybrid_generation and self.locked_track_id == det.track_id:
+                self._hybrid_tracker = tracker if ok else None
+                self._hybrid_size = (width, height) if ok else None
+                self._last_hybrid_init_ts = time.monotonic() if now is None else now
+
+    def _run_pending_hybrid_init(self) -> None:
+        with self._lock:
+            pending = self._pending_hybrid_init
+            self._pending_hybrid_init = None
+        if pending is not None:
+            frame, det, ts, gen = pending
+            self._init_hybrid_tracker(frame, det, now=ts, generation=gen)
+
+    def _snapshot_hybrid_update(self, detections: List[Detection], current_ts: float):
+        with self._lock:
+            target_id = self.locked_track_id
+            tracker = self._hybrid_tracker
+            frame = self._last_frame
+            generation = self._hybrid_generation
+            size = self._hybrid_size
+            if (target_id is None or tracker is None or self._roi_mode or
+                    not self._is_bgr_frame(frame) or
+                    any(d.track_id >= 0 and d.track_id == target_id and self._is_class_compatible(d.cls_id)
+                        for d in detections)):
+                return None
+            start = self._visual_fallback_start_ts
+            limit = float(self.config.target_lost_timeout_sec)
+            if start is not None and current_ts - start >= limit:
+                return None
+        assert frame is not None
+        fh, fw = frame.shape[:2]
+        width, height = size if size is not None else (fw, fh)
+        scaled = cv2.resize(frame, (width, height)) if (width, height) != (fw, fh) else frame
+        try:
+            with self._hybrid_op_lock:
+                ok, bbox = tracker.update(scaled)
+        except Exception:
+            return (generation, target_id, tracker, False, (0, 0, 0, 0))
+        if ok:
+            x, y, w, h = bbox
+            bbox = (x * fw / width, y * fh / height, w * fw / width, h * fh / height)
+        return (generation, target_id, tracker, ok, bbox)
 
     @staticmethod
     def _compute_iou(
@@ -1240,12 +1358,12 @@ class VisionTracker:
                     cv2.normalize(blended, blended, 0.0, 1.0, cv2.NORM_MINMAX)
                     self._target_hist = blended
 
-        if (
+        if not self._roi_mode and target.track_id != self._ROI_TRACK_ID and (
             force_hybrid_init
             or self._hybrid_tracker is None
             or (current_ts - self._last_hybrid_init_ts) >= self.config.hybrid_reinit_interval_sec
         ):
-            self._init_hybrid_tracker(self._last_frame, target, now=current_ts)
+            self._pending_hybrid_init = (self._last_frame, target, current_ts, self._hybrid_generation)
 
     def evaluate_detections(
         self,
@@ -1253,8 +1371,14 @@ class VisionTracker:
         now: Optional[float] = None,
         frame_ts: Optional[float] = None,
     ) -> TrackResult:
-        """Match locked_track_id, run 1.2s Target Coasting + Auto Re-ID, or signal failsafe."""
+        """Evaluate detections while keeping expensive visual tracker work outside the lock."""
         current_ts = time.monotonic() if now is None else now
+        visual = self._snapshot_hybrid_update(detections, current_ts)
+        result = self._evaluate_detections_locked(detections, current_ts, frame_ts, visual)
+        self._run_pending_hybrid_init()
+        return result
+
+    def _evaluate_detections_locked(self, detections, current_ts, frame_ts, visual) -> TrackResult:
         with self._lock:
             self._last_detections = detections
             self._seq_counter += 1
@@ -1333,9 +1457,10 @@ class VisionTracker:
             # 2D Kalman + exponential velocity coasting prediction (+ ego-motion shift ONLY to search window)
             base_cx = self._smooth_cx if self._smooth_cx is not None else 0.0
             base_cy = self._smooth_cy if self._smooth_cy is not None else 0.0
-            decay = math.exp(-self.config.coasting_velocity_decay * missing_sec)
-            lin_cx = base_cx + (self._vel_x * missing_sec * decay)
-            lin_cy = base_cy + (self._vel_y * missing_sec * decay)
+            decay_k = max(1e-3, float(self.config.coasting_velocity_decay))
+            eff_t = (1.0 - math.exp(-decay_k * missing_sec)) / decay_k
+            lin_cx = base_cx + (self._vel_x * eff_t)
+            lin_cy = base_cy + (self._vel_y * eff_t)
             if self._kalman.initialized:
                 prev_ts = self._last_kalman_ts if self._last_kalman_ts is not None else self._last_seen_ts
                 step_dt = max(0.005, min(0.1, current_ts - prev_ts)) if prev_ts is not None else 0.033
@@ -1389,7 +1514,7 @@ class VisionTracker:
                     )
 
             # Hybrid visual appearance lock (75% core tracker + HSV check) when YOLO confidence drops
-            vis_limit = min(self._hybrid_max_sec, float(self.config.target_lost_timeout_sec))
+            vis_limit = float(self.config.target_lost_timeout_sec)
             if (
                 self._hybrid_tracker is not None
                 and self._is_bgr_frame(self._last_frame)
@@ -1399,10 +1524,11 @@ class VisionTracker:
                     self._visual_fallback_start_ts = current_ts
                 vis_elapsed = max(0.0, current_ts - self._visual_fallback_start_ts)
                 if vis_elapsed < vis_limit:
-                    try:
-                        ok_vis, bbox_vis = self._hybrid_tracker.update(self._last_frame)
-                    except Exception:
-                        ok_vis, bbox_vis = (False, (0, 0, 0, 0))
+                    if (visual is not None and visual[0] == self._hybrid_generation
+                            and visual[1] == self.locked_track_id and visual[2] is self._hybrid_tracker):
+                        ok_vis, bbox_vis = visual[3], visual[4]
+                    else:
+                        ok_vis, bbox_vis = False, (0, 0, 0, 0)
                     if ok_vis:
                         bx, by, bw, bh = [float(v) for v in bbox_vis]
                         fw_f = bw / 0.75
@@ -1450,7 +1576,7 @@ class VisionTracker:
                                     x2=vx2,
                                     y2=vy2,
                                 )
-                                self._kalman.update(vis_det.cx, vis_det.cy)
+                                self._kalman.correct(vis_det.cx, vis_det.cy)
                                 self._smooth_cx = vis_det.cx
                                 self._smooth_cy = vis_det.cy
                                 self._smooth_area = vis_det.area

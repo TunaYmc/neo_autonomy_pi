@@ -147,6 +147,7 @@ class FlightEngine:
         self._last_frame_w: int = 0
         self._last_frame_h: int = 0
         self._frame_seq: int = 0
+        self._last_bb_frame_seq: int = -1
         self._latest_frame_lock = threading.Lock()
         self._latest_raw_frame: Optional[np.ndarray] = None
         self._latest_raw_frame_ts: float = 0.0
@@ -190,6 +191,7 @@ class FlightEngine:
         # Link & concurrency primitives
         self._cmd_queue = CommandQueue()
         self._estop_flag = threading.Event()
+        self._controller_disconnect_pending = threading.Event()
         self._stop_event = threading.Event()
         self._shutdown_requested = False
         self._state_lock = threading.Lock()
@@ -442,18 +444,11 @@ class FlightEngine:
             self.ai_log.emit("controller_disconnected")
         self._controller_connected = False
         self._controller_active = False
-        if self._is_tracking:
-            released = self._set_tracking(False, emergency=True)
-            if not released:
-                self._publish_snapshot()
-                return
-            msg = "Arayüz bağlantısı koptu. Takip durdu ve joystick bırakma komutu gönderildi; kontrolü devralın."
-            self._critical_overlay = msg
-            self._latest_alert = Alert("critical", "Bağlantı Koptu", msg)
-            self._emit_event(
-                "critical", {"title": "Bağlantı Koptu", "instruction": msg}
-            )
-        self._publish_snapshot()
+        self._controller_disconnect_pending.set()
+        try:
+            self.adb.release_touch(emergency=True)
+        except Exception as exc:
+            print(f"[ENGINE-ERR] Bağlantı kesilince joystick bırakılamadı: {type(exc).__name__}")
 
     # ------------------------------------------------------------------
     # Calibration Profile Persistence (PORT: MainWindow._load/_save_calibration_profile)
@@ -695,6 +690,18 @@ class FlightEngine:
         self._last_tick_ts = now
         self._dt_samples_ms.append(dt * 1000.0)
 
+        if self._controller_disconnect_pending.is_set():
+            self._controller_disconnect_pending.clear()
+            was_tracking = self._is_tracking
+            released = self._set_tracking(False, emergency=True)
+            if released and was_tracking:
+                msg = "Arayüz bağlantısı koptu. Takip durdu ve joystick bırakma komutu gönderildi; kontrolü devralın."
+                self._critical_overlay = msg
+                self._latest_alert = Alert("critical", "Bağlantı Koptu", msg)
+                self._emit_event("critical", {"title": "Bağlantı Koptu", "instruction": msg})
+            self._publish_snapshot()
+            return
+
         # Immediate emergency stop flag bypasses command queue
         if self._estop_flag.is_set():
             self._estop_flag.clear()
@@ -741,9 +748,10 @@ class FlightEngine:
             fh, fw = frame.shape[:2]
             self._last_frame_h, self._last_frame_w = fh, fw
             with self._latest_frame_lock:
+                if frame is not self._latest_raw_frame:
+                    self._frame_seq += 1
                 self._latest_raw_frame = frame
                 self._latest_raw_frame_ts = frame_ts
-                self._frame_seq += 1
             self._sync_default_joystick_geometry(fw, fh)
 
             # (4) Submit frame to InferenceWorker & check worker failures
@@ -985,8 +993,9 @@ class FlightEngine:
                         )
                         self.tracker.set_ego_motion_px(self._ego_motion_ema_px)
                     else:
-                        self._ego_motion_ema_px = 0.0
-                        self.tracker.set_ego_motion_px(0.0)
+                        if self._ego_motion_ema_px != 0.0:
+                            self._ego_motion_ema_px = 0.0
+                            self.tracker.set_ego_motion_px(0.0)
 
                     if not demo_mode and self._is_tracking and pd_out is not None:
                         right_xy = self._clamp_frame_touch(
@@ -1059,7 +1068,7 @@ class FlightEngine:
                     else 0.0
                 )
                 small_frame = None
-                if cv2 is not None:
+                if cv2 is not None and self._frame_seq != self._last_bb_frame_seq:
                     try:
                         small_frame = cv2.resize(
                             frame,
@@ -1071,6 +1080,7 @@ class FlightEngine:
                         )
                     except Exception:
                         small_frame = None
+                    self._last_bb_frame_seq = self._frame_seq
                 bb_sample = BlackBoxSample(
                     timestamp_ms=int(time.time() * 1000),
                     dt_ms=dt * 1000.0,
@@ -1182,7 +1192,7 @@ class FlightEngine:
         _lx, _ly, _rx, _ry, ds_active = self._last_ds_sticks
 
         if self._autonomy_active and alert.severity == "critical":
-            rel_ok = self._set_tracking(False)
+            rel_ok = self._set_tracking(False, emergency=True)
             if rel_ok:
                 self._critical_overlay = alert.instruction
                 self._latest_alert = alert
@@ -1196,7 +1206,7 @@ class FlightEngine:
                 self._latest_alert = Alert(
                     "warning",
                     "Modeller Hazırlanıyor",
-                    "YOLOv8n ve Pose modelleri indiriliyor / yükleniyor...",
+                    "YOLOv8n modeli indiriliyor / yükleniyor...",
                 )
             else:
                 self._latest_alert = alert
@@ -1330,7 +1340,8 @@ class FlightEngine:
         if self.tracker.locked_track_id is None:
             return CommandAck(cmd_id, False, "no_locked_target")
 
-        self._set_tracking(True)
+        if not self._set_tracking(True):
+            return CommandAck(cmd_id, False, "controller_disconnect_pending")
         return CommandAck(cmd_id, True, "ok", {"tracking_active": True})
 
     def _cmd_set_flight_mode(self, cmd_id: int, args: Dict[str, Any]) -> CommandAck:
@@ -1834,6 +1845,8 @@ class FlightEngine:
             if elapsed > self.config.ui_watchdog_timeout_sec:
                 self._is_tracking = False
                 ok = self.adb.release_touch(emergency=True)
+                self.dualsense.set_autonomous_active(False)
+                self._stop_blackbox_async()
                 if ok:
                     title = "UI Donması Algılandı (Watchdog)"
                     instr = f"Arayüz {elapsed:.2f} sn yanıt vermedi. Güvenlik için joystick bırakıldı."
@@ -1847,8 +1860,13 @@ class FlightEngine:
     def _set_tracking(self, active: bool, emergency: bool = False) -> bool:
         """PORT: MainWindow._set_tracking"""
         if active:
+            if self._controller_disconnect_pending.is_set():
+                return False
             self._wait_blackbox_stop()
             self.adb.clear_estop_latch()
+            if self._controller_disconnect_pending.is_set():
+                self.adb.release_touch(emergency=True)
+                return False
             self._heartbeat_ts = time.monotonic()
             self._last_track_seq = 0
             self._last_inf_frame_ts = 0.0
@@ -1865,6 +1883,7 @@ class FlightEngine:
             self.pd.reset()
             self._prev_cmd_tuple = (0.0, 0.0, 0.0)
             self._blackbox_bookmark_count = 0
+            self._last_bb_frame_seq = -1
             self.blackbox.start_session(
                 {
                     "profile": self._flight_profile,
@@ -2000,7 +2019,7 @@ class FlightEngine:
 
     def _on_freeze_alert(self, alert: Alert) -> None:
         """PORT: MainWindow._on_freeze_alert"""
-        rel_ok = self._set_tracking(False)
+        rel_ok = self._set_tracking(False, emergency=True)
         if rel_ok:
             self._critical_overlay = alert.instruction
             self._latest_alert = alert

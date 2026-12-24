@@ -356,7 +356,7 @@ class PDController:
                 yaw_offset=0.0,
             )
 
-        safe_dt = max(1e-3, min(0.05, float(dt)))
+        safe_dt = max(1e-3, min(0.20, float(dt)))
         eff_scale = max(0.0, min(1.0, float(speed_scale)))
         if self._reacquire_ramp_duration_sec > 0.0:
             self._reacquire_ramp_elapsed_sec += safe_dt
@@ -735,6 +735,8 @@ class PDController:
         right_lim = self.right_max_radius * self.speed_limit_pct
         eff_roll = self._compensate_deadzone(roll_offset, float(self.right_max_radius), right_lim)
         eff_pitch = self._compensate_deadzone(pitch_offset, float(self.right_max_radius), right_lim)
+        left_lim = self.left_max_radius * self.speed_limit_pct
+        eff_yaw = self._compensate_deadzone(yaw_ai, float(self.left_max_radius), left_lim)
         return PDOutput(
             touch_x=int(round(joy_cx + eff_roll)),
             touch_y=int(round(joy_cy - eff_pitch)),
@@ -742,7 +744,7 @@ class PDController:
             pitch_offset=pitch_offset,
             err_x=0.0,
             norm_area_err=0.0,
-            left_touch_x=int(round(left_joy_cx + yaw_ai)),
+            left_touch_x=int(round(left_joy_cx + eff_yaw)),
             left_touch_y=int(round(left_joy_cy)),
             yaw_offset=yaw_ai,
             post_slew_roll=roll_offset,
@@ -793,58 +795,6 @@ class PDController:
             norm_area_err=0.0,
             left_touch_x=int(round(left_joy_cx + yaw_ai)),
             left_touch_y=int(round(left_joy_cy - throttle_offset)),
-            yaw_offset=yaw_ai,
-            post_slew_roll=roll_offset,
-            post_slew_pitch=pitch_offset,
-            post_slew_yaw=yaw_ai,
-        )
-
-    def compute_approach_step(
-        self,
-        target_cx: float,
-        frame_width: int,
-        pitch_pct: float,
-        dt: float,
-        joy_cx: float,
-        joy_cy: float,
-        left_joy_cx: float,
-        left_joy_cy: float,
-    ) -> PDOutput:
-        """Align horizontally using PD err_x/yaw while advancing at fixed low pitch_pct."""
-        safe_dt = max(1e-3, min(0.05, float(dt)))
-        half_w = max(1.0, float(frame_width) * 0.5)
-        raw_err_x_norm = max(-1.0, min(1.0, (target_cx - half_w) / half_w))
-        err_x = self._soft_deadzone(raw_err_x_norm, self.deadzone_x_px / half_w)
-        raw_d = 0.0 if self._prev_err_x is None else (err_x - self._prev_err_x) / safe_dt
-        self._filt_d_err_x = (0.35 * raw_d) + (0.65 * self._filt_d_err_x)
-        self._prev_err_x = err_x
-
-        left_max_offset = self.left_max_radius * self.speed_limit_pct
-        right_max_offset = self.right_max_radius * self.speed_limit_pct
-        yaw_raw = (self.kp_yaw * err_x * left_max_offset) + (self.kd_yaw * self._filt_d_err_x * left_max_offset)
-        yaw_expo = self._apply_expo(yaw_raw, left_max_offset)
-        yaw_ai = self._apply_slew_limit(
-            yaw_expo, self._prev_yaw_offset, safe_dt, self.left_max_radius, axis="yaw"
-        )
-        pitch_target = self._clamp(float(pitch_pct) * self.right_max_radius, right_max_offset)
-        pitch_offset = self._apply_slew_limit(
-            pitch_target, self._prev_pitch_offset, safe_dt, self.right_max_radius, axis="pitch"
-        )
-        roll_offset = self._apply_slew_limit(
-            0.0, self._prev_roll_offset, safe_dt, self.right_max_radius, axis="roll"
-        )
-        self._prev_roll_offset = roll_offset
-        self._prev_pitch_offset = pitch_offset
-        self._prev_yaw_offset = yaw_ai
-        return PDOutput(
-            touch_x=int(round(joy_cx + roll_offset)),
-            touch_y=int(round(joy_cy - pitch_offset)),
-            roll_offset=roll_offset,
-            pitch_offset=pitch_offset,
-            err_x=err_x,
-            norm_area_err=0.0,
-            left_touch_x=int(round(left_joy_cx + yaw_ai)),
-            left_touch_y=int(round(left_joy_cy)),
             yaw_offset=yaw_ai,
             post_slew_roll=roll_offset,
             post_slew_pitch=pitch_offset,

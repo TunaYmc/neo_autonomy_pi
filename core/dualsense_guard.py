@@ -48,6 +48,7 @@ class DualSenseGuard:
 
         self.joystick: Optional[Any] = None
         self._evdev_device: Optional[Any] = None
+        self._evdev_absinfo: dict[int, Any] = {}
         self._evdev_axes = [0.0, 0.0, 0.0, 0.0]
         self._evdev_next_scan = 0.0
         self._no_backend_warned: bool = False
@@ -74,23 +75,44 @@ class DualSenseGuard:
         if pygame is None:
             if evdev is not None:
                 try:
-                    for path in evdev.list_devices():
+                    paths = evdev.list_devices()
+                except OSError:
+                    paths = []
+                ec = evdev.ecodes
+                axis_codes = (ec.ABS_X, ec.ABS_Y, ec.ABS_RX, ec.ABS_RY)
+                for path in paths:
+                    dev = None
+                    selected = False
+                    try:
                         dev = evdev.InputDevice(path)
-                        name_l = (dev.name or "").lower()
-                        if "dualsense" in name_l or "wireless controller" in name_l or "sony" in name_l:
-                            self._evdev_device = dev
-                            for index, code in enumerate((evdev.ecodes.ABS_X, evdev.ecodes.ABS_Y, evdev.ecodes.ABS_RX, evdev.ecodes.ABS_RY)):
-                                info = dev.absinfo(code)
-                                self._evdev_axes[index] = self._normalize_evdev_axis(info.value, info)
-                            with self._lock:
-                                self._connected = True
-                            print(f"[DUALSENSE] evdev ile baglandi: {dev.name}")
-                            return
-                        dev.close()
-                except Exception:
-                    if self._evdev_device is not None:
-                        self._evdev_device.close()
-                    self._evdev_device = None
+                        name = (dev.name or "").lower()
+                        if ("motion" in name or "touchpad" in name or
+                                not any(label in name for label in ("dualsense", "wireless controller", "sony"))):
+                            continue
+                        caps = dev.capabilities()
+                        def codes(event_type: int) -> set[int]:
+                            return {item[0] if isinstance(item, tuple) else item for item in caps.get(event_type, [])}
+                        if not set(axis_codes).issubset(codes(ec.EV_ABS)) or ec.BTN_EAST not in codes(ec.EV_KEY):
+                            continue
+                        axis_info = {code: dev.absinfo(code) for code in axis_codes}
+                        axes = [self._normalize_evdev_axis(axis_info[code].value, axis_info[code]) for code in axis_codes]
+                        self._evdev_absinfo = axis_info
+                        self._evdev_axes = axes
+                        self._evdev_device = dev
+                        selected = True
+                        with self._lock:
+                            self._connected = True
+                        print(f"[DUALSENSE] evdev ile baglandi: {dev.name}")
+                        return
+                    except Exception:
+                        # One unavailable or malformed interface must not hide other devices.
+                        continue
+                    finally:
+                        if dev is not None and not selected:
+                            try:
+                                dev.close()
+                            except OSError:
+                                pass
             self.joystick = None
             with self._lock:
                 self._connected = False
@@ -266,7 +288,7 @@ class DualSenseGuard:
                 for event in dev.read():
                     if event.type == ec.EV_ABS and event.code in axis_codes:
                         idx = axis_codes.index(event.code)
-                        self._evdev_axes[idx] = self._normalize_evdev_axis(event.value, dev.absinfo(event.code))
+                        self._evdev_axes[idx] = self._normalize_evdev_axis(event.value, self._evdev_absinfo[event.code])
                     elif event.type == ec.EV_KEY:
                         if event.code == ec.BTN_EAST:
                             self.process_estop_button(bool(event.value))
@@ -291,6 +313,7 @@ class DualSenseGuard:
             except OSError:
                 pass
             self._evdev_device = None
+            self._evdev_absinfo = {}
             self._evdev_next_scan = now + 2.0
             self._evdev_axes = [0.0, 0.0, 0.0, 0.0]
             with self._lock:
@@ -408,6 +431,7 @@ class DualSenseGuard:
             except Exception:
                 pass
             self._evdev_device = None
+            self._evdev_absinfo = {}
         if pygame is not None:
             try:
                 pygame.joystick.quit()

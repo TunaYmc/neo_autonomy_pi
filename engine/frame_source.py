@@ -146,10 +146,12 @@ class DirectStreamSource:
         max_fps: int = 60,
         device_serial: Optional[str] = None,
         av_module: Optional[Any] = None,
+        stale_timeout_sec: float = 0.5,
     ) -> None:
         self._max_size = int(max_size)
         self._bitrate = str(bitrate)
         self._max_fps = int(max_fps)
+        self._stale_timeout_sec = max(0.001, float(stale_timeout_sec))
         self._device_serial = device_serial
         self._av = av_module
 
@@ -184,7 +186,10 @@ class DirectStreamSource:
 
     @property
     def last_frame_is_stale(self) -> bool:
-        if self._last_fresh_frame_ts > 0.0 and (time.monotonic() - self._last_fresh_frame_ts) > 0.5:
+        threshold = self._stale_timeout_sec
+        if self._skip_codec_options and self._running and self._sock is not None:
+            threshold = max(threshold, 1.5)
+        if self._last_fresh_frame_ts > 0.0 and (time.monotonic() - self._last_fresh_frame_ts) > threshold:
             return True
         return self._last_frame_is_stale
 

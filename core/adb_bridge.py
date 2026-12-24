@@ -659,6 +659,8 @@ class ADBBridge:
         had_sock = self._scrcpy_ctrl_sock is not None
         self._cleanup_scrcpy_control_locked()
         self._dual_touch_active = False
+        self._scrcpy_single_active = False
+        self._touch_active = False
         if had_sock:
             suffix = f" ({reason})" if reason else ""
             print(f"[ADB-TOUCH] scrcpy kontrol soketi koptu{suffix}")
@@ -886,7 +888,18 @@ class ADBBridge:
                 sock = self._scrcpy_ctrl_sock
                 if sock is None:
                     return False
-                if self._touch_active:
+                if self._scrcpy_single_active:
+                    sx, sy = self._scrcpy_last_single
+                    sw, sh = self._scrcpy_last_dims
+                    up = self.build_scrcpy_touch_packet(1, 0, sx, sy, sw, sh, 0)
+                    try:
+                        sock.sendall(up)
+                    except OSError as exc:
+                        self._on_scrcpy_ctrl_disconnected_locked(str(exc))
+                        return False
+                    self._scrcpy_single_active = False
+                    self._touch_active = False
+                elif self._touch_active:
                     self._write_cmd_locked(
                         f"input touchscreen motionevent UP {self._last_x} {self._last_y}\n"
                     )

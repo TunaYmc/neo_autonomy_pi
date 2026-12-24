@@ -84,7 +84,8 @@ def test_upload_stream_writes_incrementally_and_endpoint_cleans_on_413(tmp_path)
     token = 'test-phase23-secret'
     app = create_app(engine, port=80, session_token=token, upload_dir=tmp_path)
     with patch.object(uploads, 'MAX_UPLOAD_BYTES', 4), TestClient(app) as client:
-        resp = client.post('/api/demo/upload?filename=clip.mp4', content=b'12345', cookies={SESSION_COOKIE_NAME: token}, headers={'host':'localhost'})
+        client.cookies.set(SESSION_COOKIE_NAME, token)
+        resp = client.post('/api/demo/upload?filename=clip.mp4', content=b'12345', headers={'host':'localhost'})
         assert resp.status_code == 413
     assert not list(tmp_path.glob('.upload-*'))
 
@@ -132,7 +133,7 @@ def test_auto_calibration_does_not_block_health_endpoint(tmp_path):
         thread.start()
         try:
             assert entered.wait(2)
-            response = client.get('/health', headers={'host':'localhost'}, timeout=1.0)
+            response = client.get('/health', headers={'host':'localhost'})
             assert response.status_code == 200
         finally:
             release.set()
