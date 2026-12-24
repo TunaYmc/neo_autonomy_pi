@@ -794,7 +794,11 @@ class VisionTracker:
         sx, sy = width / float(fw), height / float(fh)
         scaled = cv2.resize(frame, (width, height)) if (width, height) != (fw, fh) else frame
         x, y, w, h = box
-        scaled_box = (round(x * sx), round(y * sy), max(2, round(w * sx)), max(2, round(h * sy)))
+        bx = max(0, min(width - 2, round(x * sx)))
+        by = max(0, min(height - 2, round(y * sy)))
+        bw = max(2, min(width - bx, round(w * sx)))
+        bh = max(2, min(height - by, round(h * sy)))
+        scaled_box = (bx, by, bw, bh)
         try:
             tracker = self._create_csrt_tracker()
             ok = tracker is not None and tracker.init(scaled, scaled_box) is not False

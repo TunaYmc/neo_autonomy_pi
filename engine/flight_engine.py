@@ -192,6 +192,7 @@ class FlightEngine:
         self._cmd_queue = CommandQueue()
         self._estop_flag = threading.Event()
         self._controller_disconnect_pending = threading.Event()
+        self._controller_disconnect_release_ok: Optional[bool] = None
         self._stop_event = threading.Event()
         self._shutdown_requested = False
         self._state_lock = threading.Lock()
@@ -444,10 +445,12 @@ class FlightEngine:
             self.ai_log.emit("controller_disconnected")
         self._controller_connected = False
         self._controller_active = False
+        self._controller_disconnect_release_ok = None
         self._controller_disconnect_pending.set()
         try:
-            self.adb.release_touch(emergency=True)
+            self._controller_disconnect_release_ok = bool(self.adb.release_touch(emergency=True))
         except Exception as exc:
+            self._controller_disconnect_release_ok = False
             print(f"[ENGINE-ERR] Bağlantı kesilince joystick bırakılamadı: {type(exc).__name__}")
 
     # ------------------------------------------------------------------
@@ -691,10 +694,18 @@ class FlightEngine:
         self._dt_samples_ms.append(dt * 1000.0)
 
         if self._controller_disconnect_pending.is_set():
+            disconnect_rel_ok = self._controller_disconnect_release_ok
+            if disconnect_rel_ok is None:
+                return
             self._controller_disconnect_pending.clear()
             was_tracking = self._is_tracking
             released = self._set_tracking(False, emergency=True)
-            if released and was_tracking:
+            if was_tracking and (not disconnect_rel_ok or not released):
+                msg = "Sanal joystick bırakma komutu başarısız oldu! Kontrolü derhal devralın."
+                self._critical_overlay = msg
+                self._latest_alert = Alert("critical", "Sanal Joystick Bırakılamadı! Kontrolü Devralın", msg)
+                self._emit_event("critical", {"title": self._latest_alert.title, "instruction": msg})
+            elif released and was_tracking:
                 msg = "Arayüz bağlantısı koptu. Takip durdu ve joystick bırakma komutu gönderildi; kontrolü devralın."
                 self._critical_overlay = msg
                 self._latest_alert = Alert("critical", "Bağlantı Koptu", msg)
@@ -748,6 +759,7 @@ class FlightEngine:
             fh, fw = frame.shape[:2]
             self._last_frame_h, self._last_frame_w = fh, fw
             with self._latest_frame_lock:
+                is_new_frame = frame is not self._latest_raw_frame or frame_ts != self._latest_raw_frame_ts
                 if frame is not self._latest_raw_frame:
                     self._frame_seq += 1
                 self._latest_raw_frame = frame
@@ -755,7 +767,8 @@ class FlightEngine:
             self._sync_default_joystick_geometry(fw, fh)
 
             # (4) Submit frame to InferenceWorker & check worker failures
-            self.inference_worker.submit_frame(frame, frame_ts=frame_ts)
+            if demo_mode or is_new_frame:
+                self.inference_worker.submit_frame(frame, frame_ts=frame_ts)
             track_res, inf_ms, result_ts = self.inference_worker.get_latest_result()
             self._last_track_res = track_res
             self._last_inf_ms = inf_ms

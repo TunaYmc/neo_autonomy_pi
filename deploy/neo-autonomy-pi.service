@@ -5,10 +5,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# DualSense (evdev) ve USB ADB icin Pi kullanicisi input ve plugdev gruplarinda olmali.
 User=pi
 WorkingDirectory=/home/pi/neo_autonomy_pi
-Environment=OMP_NUM_THREADS=4
-Environment=OPENBLAS_NUM_THREADS=4
+Environment=OMP_NUM_THREADS=3
+Environment=OPENBLAS_NUM_THREADS=3
+Environment=NEO_NCNN_THREADS=3
 Environment=NEO_INFERENCE_IMGSZ=320
 # Istege bagli sabit LAN erisim tokeni:
 # Environment=NEO_WEB_TOKEN=degistirin_guclu_token

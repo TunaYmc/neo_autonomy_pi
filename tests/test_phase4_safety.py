@@ -373,3 +373,106 @@ def test_headless_stream_defaults_and_environment_overrides():
     with patch.dict('os.environ', names, clear=True):
         _configure_pi_stream_defaults(headless, True)
         assert (headless.scrcpy_max_size, headless.scrcpy_max_fps, headless.ncnn_threads) == (1200, 45, 2)
+
+
+def test_disconnect_first_release_failure_is_not_hidden_by_retry_success():
+    import tempfile
+    from unittest.mock import MagicMock
+    from test_engine import _make_engine
+    with tempfile.TemporaryDirectory() as tmp:
+        engine, adb, *_ = _make_engine(tmp)
+        events = []
+        engine.add_event_listener(lambda kind, payload: events.append((kind, payload)))
+        release = MagicMock(side_effect=[False, True, True])
+        adb.release_touch = release
+        try:
+            engine._is_tracking = True
+            engine.on_controller_disconnected()
+            assert engine._controller_disconnect_release_ok is False
+            engine.step_tick()
+            assert not engine._is_tracking
+            assert engine._latest_alert.title == 'Sanal Joystick Bırakılamadı! Kontrolü Devralın'
+            assert 'başarısız' in engine._critical_overlay
+            assert any(kind == 'critical' and payload['title'] == engine._latest_alert.title for kind, payload in events)
+            assert not any('bırakma komutu gönderildi' in payload.get('instruction', '') for _, payload in events)
+            assert release.call_args_list[0].kwargs == {'emergency': True}
+            assert release.call_args_list[1].kwargs == {'emergency': True}
+        finally:
+            engine.shutdown()
+
+
+def test_disconnect_defers_processing_until_initial_release_finishes():
+    import tempfile
+    from test_engine import _make_engine
+    with tempfile.TemporaryDirectory() as tmp:
+        engine, adb, *_ = _make_engine(tmp)
+        entered, proceed = threading.Event(), threading.Event()
+        calls = []
+        def release(emergency=False):
+            calls.append(emergency)
+            if len(calls) == 1:
+                entered.set()
+                assert proceed.wait(3)
+                return False
+            return True
+        adb.release_touch = release
+        try:
+            engine._is_tracking = True
+            worker = threading.Thread(target=engine.on_controller_disconnected)
+            worker.start()
+            assert entered.wait(1)
+            engine.step_tick()
+            assert engine._is_tracking and engine._controller_disconnect_pending.is_set()
+            proceed.set()
+            worker.join(2)
+            engine.step_tick()
+            assert not engine._is_tracking and 'başarısız' in engine._critical_overlay
+        finally:
+            proceed.set()
+            engine.shutdown()
+
+
+def test_roi_scaled_box_is_clamped_at_lower_right_edge():
+    vt = VisionTracker(AppConfig(), load_model=False)
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    boxes = []
+    class FakeROI:
+        def init(self, image, box):
+            assert not vt._lock._is_owned()
+            boxes.append(box)
+            x, y, w, h = box
+            assert x >= 0 and y >= 0 and w >= 2 and h >= 2
+            assert x + w <= image.shape[1] and y + h <= image.shape[0]
+    with patch.object(vt, '_create_csrt_tracker', return_value=FakeROI()):
+        assert vt.select_roi(1278, 718, 1305, 750, detections=[], frame=frame) is not None
+        vt._run_pending_roi_init()
+    assert boxes == [(638, 358, 2, 2)] and vt._csrt_tracker is not None
+
+
+def test_live_inference_submits_each_frame_and_timestamp_pair_once():
+    import tempfile
+    from unittest.mock import MagicMock
+    from test_engine import _make_engine
+    with tempfile.TemporaryDirectory() as tmp:
+        engine, _adb, _tracker, source, worker, _health = _make_engine(tmp)
+        timestamp = [100.0]
+        source.get_latest_frame_with_ts = lambda: (True, source.frame, timestamp[0])
+        worker.submit_frame = MagicMock()
+        try:
+            engine.step_tick()
+            engine.step_tick()
+            assert worker.submit_frame.call_count == 1
+            timestamp[0] = 100.1
+            engine.step_tick()
+            assert worker.submit_frame.call_count == 2
+            source.frame = np.zeros_like(source.frame)
+            engine.step_tick()
+            assert worker.submit_frame.call_count == 3
+            engine.demo_source._demo = True
+            engine.demo_source.frame = source.frame
+            engine.demo_source.get_latest_frame_with_ts = lambda: (True, source.frame, timestamp[0])
+            engine.step_tick()
+            engine.step_tick()
+            assert worker.submit_frame.call_count == 5
+        finally:
+            engine.shutdown()
