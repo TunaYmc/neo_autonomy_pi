@@ -1243,7 +1243,7 @@ class VisionTracker:
         if (
             force_hybrid_init
             or self._hybrid_tracker is None
-            or (current_ts - self._last_hybrid_init_ts) >= 1.5
+            or (current_ts - self._last_hybrid_init_ts) >= self.config.hybrid_reinit_interval_sec
         ):
             self._init_hybrid_tracker(self._last_frame, target, now=current_ts)
 

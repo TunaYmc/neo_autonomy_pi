@@ -194,11 +194,12 @@ class HealthGuard:
         missing = [t for t in ("adb", "scrcpy") if shutil.which(t) is None]
         if not missing:
             return None
-        cmd = (
-            "brew install scrcpy android-platform-tools"
-            if sys.platform == "darwin"
-            else "winget install Genymobile.scrcpy"
-        )
+        if sys.platform.startswith("linux"):
+            cmd = "sudo apt install adb; scrcpy 3.1+ kurulumu için README_PI.md dosyasına bakın"
+        elif sys.platform == "darwin":
+            cmd = "brew install scrcpy android-platform-tools"
+        else:
+            cmd = "winget install Genymobile.scrcpy"
         return Alert(
             severity="critical",
             title=f"Eksik Sistem Aracı ({', '.join(missing)})",

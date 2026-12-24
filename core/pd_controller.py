@@ -101,6 +101,7 @@ class PDController:
         self._last_target_roll: float = 0.0
         self._last_target_pitch: float = 0.0
         self._last_target_yaw: float = 0.0
+        self._last_throttle_pd: float = 0.0
         self._last_pd_out: Optional[PDOutput] = None
 
         # Circle soft-ramp state (2.0s ramp-up, 0.8s ramp-down)
@@ -128,6 +129,7 @@ class PDController:
         self._last_target_roll = 0.0
         self._last_target_pitch = 0.0
         self._last_target_yaw = 0.0
+        self._last_throttle_pd = 0.0
         self._last_pd_out = None
         self._circle_elapsed_sec = 0.0
         self._ramping_down = False
@@ -149,6 +151,7 @@ class PDController:
         self._last_target_roll = 0.0
         self._last_target_pitch = 0.0
         self._last_target_yaw = 0.0
+        self._last_throttle_pd = 0.0
 
     def begin_reacquire_ramp(self, duration_sec: float = 0.45) -> None:
         """Start a smooth 0.45s ramp after reacquiring target from coast."""
@@ -407,6 +410,8 @@ class PDController:
                 0.30 * left_max_offset,
             )
 
+        self._last_throttle_pd = throttle_pd
+
         # --- Distance Error: CIRCLE uses 100% height; FOLLOW uses 75% height + 25% area ---
         raw_area_err = (
             (target_area - current_area) / target_area if target_area > 0.0 else 0.0
@@ -652,7 +657,7 @@ class PDController:
             )
             self._prev_yaw_offset = yaw_ai
             yaw_offset = self._clamp(yaw_ai + (user_lx * self.left_max_radius), float(self.left_max_radius))
-            throttle_offset = self._clamp(user_ly * self.left_max_radius, float(self.left_max_radius))
+            throttle_offset = self._clamp(self._last_throttle_pd + user_ly * self.left_max_radius, float(self.left_max_radius))
             eff_yaw = self._compensate_deadzone(
                 yaw_offset,
                 float(self.left_max_radius),
@@ -727,18 +732,21 @@ class PDController:
         self._prev_roll_offset = roll_offset
         self._prev_pitch_offset = pitch_offset
         self._prev_yaw_offset = yaw_ai
+        right_lim = self.right_max_radius * self.speed_limit_pct
+        eff_roll = self._compensate_deadzone(roll_offset, float(self.right_max_radius), right_lim)
+        eff_pitch = self._compensate_deadzone(pitch_offset, float(self.right_max_radius), right_lim)
         return PDOutput(
-            touch_x=int(round(joy_cx)),
-            touch_y=int(round(joy_cy)),
-            roll_offset=0.0,
-            pitch_offset=0.0,
+            touch_x=int(round(joy_cx + eff_roll)),
+            touch_y=int(round(joy_cy - eff_pitch)),
+            roll_offset=roll_offset,
+            pitch_offset=pitch_offset,
             err_x=0.0,
             norm_area_err=0.0,
             left_touch_x=int(round(left_joy_cx + yaw_ai)),
             left_touch_y=int(round(left_joy_cy)),
             yaw_offset=yaw_ai,
-            post_slew_roll=0.0,
-            post_slew_pitch=0.0,
+            post_slew_roll=roll_offset,
+            post_slew_pitch=pitch_offset,
             post_slew_yaw=yaw_ai,
         )
 

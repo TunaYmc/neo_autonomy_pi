@@ -27,7 +27,7 @@ from server.security import (
     is_allowed_origin,
     verify_token,
 )
-from server.uploads import resolve_safe_upload_path, save_streamed_upload
+from server.uploads import resolve_safe_upload_path, save_async_streamed_upload
 from server.video import PreviewEncoder
 
 CONTROLLER_DISCONNECT_TIMEOUT_SEC: float = 1.5
@@ -91,7 +91,7 @@ def create_app(
     preview = PreviewEncoder(
         engine.get_latest_raw_frame,
         target_width=640,
-        target_fps=30.0 if allow_lan else 45.0,
+        target_fps=20.0 if allow_lan else 45.0,
         jpeg_quality=65 if allow_lan else 70,
     )
 
@@ -249,14 +249,7 @@ def create_app(
         orig_name = filename or request.headers.get("x-filename", "")
         if not orig_name:
             raise HTTPException(status_code=400, detail="missing_filename")
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in request.stream():
-            total += len(chunk)
-            if total > 250 * 1024 * 1024:
-                raise HTTPException(status_code=413, detail="file_too_large")
-            chunks.append(chunk)
-        ok, saved_name, reason = save_streamed_upload(uploads_root, orig_name, chunks)
+        ok, saved_name, reason = await save_async_streamed_upload(uploads_root, orig_name, request.stream())
         if not ok:
             code = 413 if reason == "file_too_large" else 400
             raise HTTPException(status_code=code, detail=reason)
@@ -295,7 +288,7 @@ def create_app(
         _require_cookie(request)
         if not hasattr(engine, "auto_calibrate_from_frame"):
             raise HTTPException(status_code=501, detail="not_supported")
-        res = engine.auto_calibrate_from_frame()
+        res = await asyncio.to_thread(engine.auto_calibrate_from_frame)
         code = 409 if res.get("reason") == "tracking_active" else 200
         return JSONResponse(res, status_code=code)
 
@@ -319,7 +312,7 @@ def create_app(
                             + f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii")
                         )
                         yield hdr + jpg + b"\r\n"
-                    await asyncio.sleep(0.008)
+                    await asyncio.sleep(0.02)
             finally:
                 preview.remove_client()
 

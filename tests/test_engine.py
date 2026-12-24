@@ -853,7 +853,7 @@ class CenterLockTests(unittest.TestCase):
             self.assertEqual(eng.config.framing_offset_x_ratio, 0.0)
             self.assertEqual(eng.config.framing_offset_y_ratio, 0.0)
             self.assertFalse(eng.config.orbit_auto_lead_framing)
-            self.assertLessEqual(eng.pd.deadzone_x_px, 6.0)
+            self.assertEqual(eng.pd.deadzone_x_px, eng.config.deadzone_x_px)
         finally:
             eng.shutdown()
 

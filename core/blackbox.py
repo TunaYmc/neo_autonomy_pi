@@ -451,7 +451,11 @@ class BlackBoxRecorder:
         self._last_thermal_mono = now_mono
         state = "NOMINAL"
         try:
-            if platform.system() == "Darwin":
+            if platform.system() == "Linux":
+                temp = float(Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip()) / 1000.0
+                level = "CRITICAL" if temp >= 82 else "SERIOUS" if temp >= 75 else "FAIR" if temp >= 65 else "NOMINAL"
+                state = f"{level}({temp:.0f}C)"
+            elif platform.system() == "Darwin":
                 proc = subprocess.run(
                     ["sysctl", "-n", "machdep.xcpm.cpu_thermal_level"],
                     capture_output=True,
@@ -472,7 +476,7 @@ class BlackBoxRecorder:
                     # Apple Silicon does not expose machdep.xcpm.cpu_thermal_level
                     state = "UNKNOWN"
         except Exception:
-            state = "UNKNOWN" if platform.system() == "Darwin" else "NOMINAL"
+            state = "UNKNOWN" if platform.system() in ("Darwin", "Linux") else "NOMINAL"
         self._thermal_state = state
         if state not in self._thermal_history:
             self._thermal_history.append(state)
@@ -715,12 +719,12 @@ class BlackBoxRecorder:
     def _check_oscillation(
         history: Deque[Tuple[float, int]], value: float, now_mono: float
     ) -> bool:
+        while history and (now_mono - history[0][0]) > 1.5:
+            history.popleft()
         if abs(value) >= 4.0:
             sign = 1 if value > 0 else -1
             if not history or history[-1][1] != sign:
                 history.append((now_mono, sign))
-        while history and (now_mono - history[0][0]) > 3.0:
-            history.popleft()
         # 4 alternating entries = 3 sign reversals
         return len(history) >= 4
 

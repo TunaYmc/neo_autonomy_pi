@@ -215,21 +215,11 @@ class FlightEngine:
         self._model_thread: Optional[threading.Thread] = None
         self._closed = False
 
-        # Web / Engine flight authority defaults (overridable by calibration_profile.json)
-        if float(self.config.min_effective_stick) <= 0.0:
-            self.config.min_effective_stick = 0.15
-        if abs(float(self.config.circle_feedforward_yaw_gain) - 0.65) < 1e-6 or abs(
-            float(self.config.circle_feedforward_yaw_gain) - 1.15
-        ) < 1e-6:
-            self.config.circle_feedforward_yaw_gain = 0.22
-        self.pd.set_min_effective_stick(float(self.config.min_effective_stick))
-
         # Manual sticks callback (PORT: MainWindow.__init__)
         self.dualsense.set_manual_sticks_callback(self._on_dualsense_manual_sticks)
         self._load_calibration_profile()
 
         if start_workers:
-            self.capture_worker.start()
             self.inference_worker.start()
             self.health_worker.start()
             self.dualsense.start()
@@ -682,12 +672,15 @@ class FlightEngine:
 
                 elapsed = time.perf_counter() - tick_start
                 remain = interval_sec - elapsed
-                if remain > 0.002:
-                    time.sleep(remain - 0.0015)
-                while (time.perf_counter() - tick_start) < interval_sec:
-                    if self._stop_event.is_set() or self._shutdown_requested:
-                        break
-                    time.sleep(0)
+                if sys.platform == "win32":
+                    if remain > 0.002:
+                        time.sleep(remain - 0.0015)
+                    while (time.perf_counter() - tick_start) < interval_sec:
+                        if self._stop_event.is_set() or self._shutdown_requested:
+                            break
+                        time.sleep(0)
+                elif remain > 0.0:
+                    self._stop_event.wait(remain)
 
     def _drain_commands(self) -> None:
         for cmd in self._cmd_queue.drain_all():
@@ -1667,7 +1660,7 @@ class FlightEngine:
         self.config.framing_offset_x_ratio = 0.0
         self.config.framing_offset_y_ratio = 0.0
         self.config.orbit_auto_lead_framing = False
-        self.pd.deadzone_x_px = min(float(self.config.deadzone_x_px), 6.0)
+        self.pd.deadzone_x_px = float(self.config.deadzone_x_px)
 
     def _on_flight_profile_changed(self, profile: str, save: bool = True) -> None:
         """PORT: MainWindow._on_flight_profile_changed"""
@@ -1719,7 +1712,7 @@ class FlightEngine:
             if key in SETTINGS_KEYS and hasattr(self.config, key):
                 setattr(self.config, key, val)
 
-        self.pd.deadzone_x_px = min(float(self.config.deadzone_x_px), 6.0)
+        self.pd.deadzone_x_px = float(self.config.deadzone_x_px)
         self.pd.deadzone_area_ratio = float(self.config.deadzone_area_ratio)
         self.pd.set_min_effective_stick(float(self.config.min_effective_stick))
         limit_pct = int(round(self.config.safe_mode_speed_limit * 100))

@@ -78,3 +78,49 @@ def save_streamed_upload(
     except OSError:
         dest.unlink(missing_ok=True)
         return (False, "", "write_failed")
+
+
+async def save_async_streamed_upload(upload_dir: Path, original_name: str, chunks) -> Tuple[bool, str, str]:
+    """Stream an asynchronous request to a temporary file, validate and atomically publish it."""
+    import asyncio
+    import os
+    import tempfile
+
+    ext = Path(Path(original_name).name).suffix.lower()
+    if ext not in ALLOWED_DEMO_EXTS:
+        return (False, "", "invalid_extension")
+    tmp_path = None
+    try:
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".upload-", suffix=ext, dir=upload_dir)
+        tmp_path = Path(name)
+        total = 0
+        with os.fdopen(fd, "wb") as fh:
+            async for chunk in chunks:
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    return (False, "", "file_too_large")
+                # Wait for the write even during cancellation before closing the file.
+                def write_chunk() -> None:
+                    fh.write(chunk)
+                    fh.flush()
+
+                task = asyncio.create_task(asyncio.to_thread(write_chunk))
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    await task
+                    raise
+        if total <= 0 or not await asyncio.to_thread(validate_media_file, tmp_path):
+            return (False, "", "invalid_media")
+        rand_name = f"demo_{secrets.token_hex(12)}{ext}"
+        os.replace(tmp_path, upload_dir / rand_name)
+        tmp_path = None
+        return (True, rand_name, "ok")
+    except OSError:
+        return (False, "", "write_failed")
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
