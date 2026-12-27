@@ -746,6 +746,7 @@ class FlightEngine:
             return
 
         # (1) DualSense poll and events (PORT: MainWindow._on_frame_tick)
+        prev_ds_active = self._last_ds_sticks[4]
         lx, ly, rx, ry, ds_active = self.dualsense.poll()
         self._last_ds_sticks = (lx, ly, rx, ry, ds_active)
         if self.dualsense.consume_estop_event():
@@ -753,7 +754,7 @@ class FlightEngine:
             self._publish_snapshot()
             return
         if self.dualsense.consume_disconnect_event() and (
-            self._autonomy_active or ds_active or self.adb.is_touch_active
+            self._autonomy_active or ds_active or prev_ds_active or self.adb.is_touch_active
         ):
             self._on_dualsense_disconnected()
             self._publish_snapshot()
