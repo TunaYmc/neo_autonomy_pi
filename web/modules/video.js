@@ -22,6 +22,19 @@ export class VideoView {
     this.resize();
   }
 
+  refresh() {
+    clearTimeout(this._retryTimer);
+    this._img.src = `/video?t=${Date.now()}`;
+  }
+
+  stop() {
+    clearTimeout(this._retryTimer);
+    if (this._ro) {
+      this._ro.disconnect();
+      this._ro = null;
+    }
+  }
+
   updateFrameSize(fw, fh) {
     if (fw > 0 && fh > 0) {
       const next = fw / fh;

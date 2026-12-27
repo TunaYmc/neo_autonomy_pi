@@ -40,9 +40,6 @@ class StreamSafetyTest(unittest.TestCase):
         self.assertFalse(src.last_frame_is_stale)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class EngineStopSafetyTest(unittest.TestCase):
     def test_old_inference_stops_tracking(self):
         import tempfile
@@ -88,3 +85,7 @@ class EngineStopSafetyTest(unittest.TestCase):
             self.assertFalse(eng._is_tracking)
             self.assertIn('başarısız', eng._critical_overlay)
             eng.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

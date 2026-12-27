@@ -90,34 +90,37 @@ class PreviewEncoder:
                 continue
 
             t0 = time.perf_counter()
-            frame, src_seq, _ts = self._frame_getter()
-            if frame is not None and src_seq != self._last_src_seq and cv2 is not None:
-                self._last_src_seq = src_seq
-                fh, fw = frame.shape[:2]
-                if fw > self._target_width:
-                    scale = self._target_width / float(fw)
-                    nh = max(2, int(round(fh * scale)))
-                    resized = cv2.resize(frame, (self._target_width, nh), interpolation=cv2.INTER_LINEAR)
-                else:
-                    resized = frame
-                ok, enc = cv2.imencode(
-                    ".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), self._quality]
-                )
-                if ok:
-                    jpg = enc.tobytes()
-                    now = time.monotonic()
-                    enc_ms = (time.perf_counter() - t0) * 1000.0
-                    with self._lock:
-                        self._latest_jpeg = jpg
-                        self._latest_seq += 1
-                        self._encode_ms = enc_ms
-                        if self._prev_ts > 0.0:
-                            dt = max(1e-3, now - self._prev_ts)
-                            inst = 1.0 / dt
-                            self._fps_smooth = (
-                                inst if self._fps_smooth == 0.0 else (0.8 * self._fps_smooth + 0.2 * inst)
-                            )
-                        self._prev_ts = now
+            try:
+                frame, src_seq, _ts = self._frame_getter()
+                if frame is not None and src_seq != self._last_src_seq and cv2 is not None:
+                    self._last_src_seq = src_seq
+                    fh, fw = frame.shape[:2]
+                    if fw > self._target_width:
+                        scale = self._target_width / float(fw)
+                        nh = max(2, int(round(fh * scale)))
+                        resized = cv2.resize(frame, (self._target_width, nh), interpolation=cv2.INTER_LINEAR)
+                    else:
+                        resized = frame
+                    ok, enc = cv2.imencode(
+                        ".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), self._quality]
+                    )
+                    if ok:
+                        jpg = enc.tobytes()
+                        now = time.monotonic()
+                        enc_ms = (time.perf_counter() - t0) * 1000.0
+                        with self._lock:
+                            self._latest_jpeg = jpg
+                            self._latest_seq += 1
+                            self._encode_ms = enc_ms
+                            if self._prev_ts > 0.0:
+                                dt = max(1e-3, now - self._prev_ts)
+                                inst = 1.0 / dt
+                                self._fps_smooth = (
+                                    inst if self._fps_smooth == 0.0 else (0.8 * self._fps_smooth + 0.2 * inst)
+                                )
+                            self._prev_ts = now
+            except Exception as exc:
+                print(f"[PREVIEW-ERR] {exc}")
 
             elapsed = time.perf_counter() - t0
             wait_s = self._interval - elapsed

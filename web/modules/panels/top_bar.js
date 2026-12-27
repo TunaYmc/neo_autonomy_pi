@@ -91,7 +91,8 @@ export class TopBarPanel {
     setTextIfChanged(this._rttVal, `${Math.round(store.rttMs)} ms`);
 
     if (!s) return;
-    setTextIfChanged(this._demoBtn, s.demo_mode ? "Canlı Moda Dön" : "Demo Video / Görsel");
+    const demoLbl = this._demoBtn.querySelector("span") || this._demoBtn;
+    setTextIfChanged(demoLbl, s.demo_mode ? "Canlı Moda Dön" : "Demo Video / Görsel");
     setTextIfChanged(this._fpsVal, `${(s.fps || 0).toFixed(1)} FPS`);
     setTextIfChanged(this._infVal, `${Math.round(s.inference_ms || 0)} ms`);
     const age = Math.round(s.frame_age_ms || 0);

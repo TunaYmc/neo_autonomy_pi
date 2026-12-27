@@ -91,8 +91,8 @@ def test_pose_disabled_and_old_settings_ignored(tmp_path):
         engine = FlightEngine(config, load_models_async=False, start_workers=False)
         try:
             assert not engine.config.enable_pose_model
-            assert not engine.config.rth_enabled
-            assert engine.config.dualsense_rth_button != 7
+            assert not hasattr(engine.config, 'rth_enabled')
+            assert not hasattr(engine.config, 'dualsense_rth_button')
             try:
                 engine.tracker.set_active_model_mode('pose')
             except ValueError:

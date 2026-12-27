@@ -3,18 +3,21 @@
 const EXPECTED_SCHEMA_VERSION = 1;
 
 export class WSClient {
-  constructor({ onState, onEvent, onAck, onStatus, onVersionMismatch, onServerShutdown }) {
+  constructor({ onState, onEvent, onAck, onStatus, onReconnect, onVersionMismatch, onServerShutdown }) {
     this._onState = onState;
     this._onEvent = onEvent;
     this._onAck = onAck;
     this._onStatus = onStatus;
+    this._onReconnect = onReconnect;
     this._onVersionMismatch = onVersionMismatch;
     this._onServerShutdown = onServerShutdown;
 
     this._ws = null;
     this._closed = false;
+    this._hasConnectedOnce = false;
+    this._lastPongAt = 0;
     this._retryMs = 250;
-    this._cmdSeq = 1;
+    this._cmdSeq = Date.now() * 100;
     this._pingSeq = 1;
     this._pingSentAt = new Map();
     this._pingTimer = null;
@@ -44,8 +47,12 @@ export class WSClient {
     this._ws = ws;
 
     ws.onopen = () => {
+      const wasReconnect = this._hasConnectedOnce;
+      this._hasConnectedOnce = true;
       this._retryMs = 250;
+      this._lastPongAt = performance.now();
       this._onStatus("connected", 0);
+      if (wasReconnect && this._onReconnect) this._onReconnect();
       clearInterval(this._pingTimer);
       this._pingTimer = setInterval(() => this._sendPing(), 500);
       this._sendPing();
@@ -71,6 +78,7 @@ export class WSClient {
         return;
       }
       if (msg.t === "pong") {
+        this._lastPongAt = performance.now();
         const sent = this._pingSentAt.get(msg.n);
         if (sent !== undefined) {
           this._pingSentAt.delete(msg.n);
@@ -114,6 +122,11 @@ export class WSClient {
 
   _sendPing() {
     if (!this._ws || this._ws.readyState !== WebSocket.OPEN) return;
+    if (this._lastPongAt > 0 && (performance.now() - this._lastPongAt) > 2500) {
+      this._onStatus("disconnected", 0);
+      try { this._ws.close(); } catch (_e) {}
+      return;
+    }
     const n = this._pingSeq++;
     this._pingSentAt.set(n, performance.now());
     if (this._pingSentAt.size > 32) {

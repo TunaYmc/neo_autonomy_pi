@@ -11,6 +11,7 @@ REQ_PKGS=(
   python3-dev
   libevdev-dev
   gcc
+  g++
   adb
   ffmpeg
   libgl1
@@ -50,12 +51,18 @@ fi
 
 # Direct video/control parameters require scrcpy >= 2.1 (scrcpy 3.1+ required for Android 15).
 SCRCPY_VER_LINE="$(scrcpy --version 2>/dev/null | head -n 1 || true)"
-if ! echo "${SCRCPY_VER_LINE}" | grep -Eq '^scrcpy (2\.[1-9]|3\.[0-9]+)([.[:space:]]|$)'; then
+SCRCPY_MAJOR_MINOR="$(echo "${SCRCPY_VER_LINE}" | sed -nE 's/^scrcpy ([0-9]+)\.([0-9]+).*/\1 \2/p')"
+if [ -z "${SCRCPY_MAJOR_MINOR}" ]; then
   echo "[HATA] scrcpy 2.1+ (Android 15+ icin scrcpy 3.1+) gerekli; README_PI.md dosyasina bakin." >&2
   exit 1
 fi
-if echo "${SCRCPY_VER_LINE}" | grep -Eq '^scrcpy 2\.1([[:space:]]|$)'; then
-  echo "[UYARI] scrcpy 2.1 algilandi; Android 15+ cihazlarda ekran yakalamak icin scrcpy 3.1+ kurun."
+read -r SCRCPY_MAJOR SCRCPY_MINOR <<<"${SCRCPY_MAJOR_MINOR}"
+if [ "${SCRCPY_MAJOR}" -lt 2 ] || { [ "${SCRCPY_MAJOR}" -eq 2 ] && [ "${SCRCPY_MINOR}" -lt 1 ]; }; then
+  echo "[HATA] scrcpy ${SCRCPY_MAJOR}.${SCRCPY_MINOR} desteklenmiyor; scrcpy 2.1+ (Android 15+ icin 3.1+) gerekli." >&2
+  exit 1
+fi
+if [ "${SCRCPY_MAJOR}" -lt 3 ] || { [ "${SCRCPY_MAJOR}" -eq 3 ] && [ "${SCRCPY_MINOR}" -lt 1 ]; }; then
+  echo "[UYARI] scrcpy ${SCRCPY_MAJOR}.${SCRCPY_MINOR} algilandi; Android 15+ cihazlarda ekran yakalamak icin scrcpy 3.1+ kurun."
 fi
 if [ -d "${ROOT_DIR}/venv" ] && [ ! -x "${ROOT_DIR}/venv/bin/python" ]; then
   echo "[HATA] venv eksik veya bozuk; venv dizinini kaldirip kurulumu tekrar calistirin." >&2
@@ -73,6 +80,11 @@ if [ "${ARCH}" = "x86_64" ]; then
   "${ROOT_DIR}/venv/bin/pip" install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch torchvision
 fi
 "${ROOT_DIR}/venv/bin/pip" install --no-cache-dir -r "${ROOT_DIR}/requirements-pi.txt"
+if "${ROOT_DIR}/venv/bin/pip" show opencv-python >/dev/null 2>&1; then
+  echo "[SETUP] GUI opencv-python algilandi; headless kurulum icin kaldiriliyor..."
+  "${ROOT_DIR}/venv/bin/pip" uninstall -y opencv-python
+  "${ROOT_DIR}/venv/bin/pip" install --no-cache-dir --force-reinstall --no-deps "opencv-python-headless>=4.9.0,<5"
+fi
 
 if ! "${ROOT_DIR}/venv/bin/python" -c 'from core.adb_bridge import ADBBridge; import sys; sys.exit(0 if ADBBridge._find_scrcpy_server_and_version() else 1)' ; then
   echo "[HATA] scrcpy-server bulunamadi; SCRCPY_SERVER_PATH ayarini kontrol edin." >&2

@@ -28,6 +28,7 @@ class AppConfig:
     yolo_min_conf_gated: float = 0.16
     blur_low_threshold: float = 35.0
     target_lost_timeout_sec: float = 1.20
+    visual_fallback_max_sec: float = 0.60
     hybrid_reinit_interval_sec: float = 3.0
     coasting_velocity_decay: float = 2.0
     reid_min_distance_px: float = 140.0
@@ -85,32 +86,7 @@ class AppConfig:
     dualsense_poll_hz: int = 100
     dualsense_deadzone: float = 0.12
     dualsense_estop_button: int = 1
-    dualsense_pilot_save_button: int = 2
-    dualsense_rth_button: int = 9
-    dualsense_rth_hold_sec: float = 0.80
-
-    # --- Hybrid RTH ("Find Pilot & Hover") ---
-    rth_enabled: bool = False
-    rth_approach_enabled: bool = False
-    pilot_max_capture_height_ratio: float = 0.65
-    pilot_home_hsv_min_corr: float = 0.45
-    pilot_aspect_tolerance: float = 0.35
-    rth_climb_enabled: bool = False
-    rth_climb_duration_sec: float = 1.20
-    rth_climb_throttle_pct: float = 0.22
-    rth_step_scan_yaw_pct: float = 0.25
-    rth_step_scan_turn_sec: float = 0.85
-    rth_step_scan_dwell_sec: float = 1.00
-    rth_step_scan_steps: int = 10
-    rth_scan_skip_first_sec: float = 0.25
-    rth_scan_direction: int = 1
-    rth_max_total_duration_sec: float = 30.0
-    rth_wrist_hold_sec: float = 0.60
     phone_battery_critical_pct: int = 12
-    rth_approach_speed_pct: float = 0.18
-    rth_stop_height_ratio: float = 0.85
-    rth_max_person_height_frame_ratio: float = 0.55
-    rth_approach_lost_max_frames: int = 12
 
     # --- ADB & UI Watchdog ---
     adb_device_serial: Optional[str] = None
@@ -130,7 +106,6 @@ class AppConfig:
     key_toggle_tracking: str = "Space"
     key_emergency_stop: str = "Escape"
     key_blackbox_bookmark: str = "G"
-    key_rth_toggle: str = "R"
     inference_max_width_px: int = 640
     yolo_imgsz: int = 320
     inference_imgsz: int = 320

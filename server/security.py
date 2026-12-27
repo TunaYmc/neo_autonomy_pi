@@ -29,10 +29,21 @@ def is_allowed_origin(origin: Optional[str], port: int, *, allow_lan: bool = Fal
         return False
     if origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
         return True
+    if port == 80 and origin in ("http://127.0.0.1", "http://localhost"):
+        return True
+    if port == 443 and origin in ("https://127.0.0.1", "https://localhost"):
+        return True
     if not allow_lan:
         return False
-    parsed = urlparse(origin)
-    return parsed.scheme in ("http", "https") and parsed.port == port and bool(parsed.hostname)
+    try:
+        parsed = urlparse(origin)
+        raw_port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    eff_port = raw_port if raw_port is not None else (443 if parsed.scheme == "https" else 80)
+    return eff_port == port
 
 
 def is_allowed_host(host: Optional[str], port: int, *, allow_lan: bool = False) -> bool:
@@ -40,11 +51,38 @@ def is_allowed_host(host: Optional[str], port: int, *, allow_lan: bool = False) 
         return False
     if host in (f"127.0.0.1:{port}", f"localhost:{port}"):
         return True
+    if port in (80, 443) and host in ("127.0.0.1", "localhost"):
+        return True
     if not allow_lan:
         return False
     if any(c.isspace() for c in host) or "/" in host:
         return False
-    return host.endswith(f":{port}") and len(host) > len(f":{port}")
+    try:
+        parsed = urlparse(f"http://{host}")
+        raw_port = parsed.port
+    except ValueError:
+        return False
+    if not parsed.hostname:
+        return False
+    eff_port = raw_port if raw_port is not None else 80
+    return eff_port == port or (port == 443 and raw_port is None)
+
+
+def is_same_origin_request(
+    origin: Optional[str], host: Optional[str], port: int, *, allow_lan: bool = False
+) -> bool:
+    """Validate Host and optional Origin headers for state-changing POST endpoints."""
+    if not is_allowed_host(host, port, allow_lan=allow_lan):
+        return False
+    if not origin:
+        return True
+    if not is_allowed_origin(origin, port, allow_lan=allow_lan):
+        return False
+    try:
+        parsed_origin = urlparse(origin)
+        return bool(parsed_origin.netloc) and parsed_origin.netloc == host
+    except ValueError:
+        return False
 
 
 def build_security_headers(port: int, *, allow_lan: bool = False) -> Dict[str, str]:

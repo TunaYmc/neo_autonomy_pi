@@ -481,9 +481,37 @@ class ADBBridge:
             if autonomous and self._estop_latched:
                 return (False, self._last_x, self._last_y)
 
+            # Release any active 2-finger dual-touch before switching to 1-finger mode
+            # so pointer 1 (Right Stick) is never left stuck DOWN on Android.
+            if self._dual_touch_active:
+                if self._touch_device is not None:
+                    self._write_cmd_locked(
+                        self.build_dual_release_commands(), reset_touch_flags=False
+                    )
+                elif self._scrcpy_ctrl_sock is not None:
+                    lx, ly = self._scrcpy_last_left
+                    rx, ry = self._scrcpy_last_right
+                    last_dw, last_dh = self._scrcpy_last_dims
+                    u0 = self.build_scrcpy_touch_packet(1, 0, lx, ly, last_dw, last_dh, 0)
+                    u1 = self.build_scrcpy_touch_packet(1, 1, rx, ry, last_dw, last_dh, 0)
+                    try:
+                        self._scrcpy_ctrl_sock.sendall(u0 + u1)
+                    except OSError as exc:
+                        self._on_scrcpy_ctrl_disconnected_locked(str(exc))
+                        return (False, self._last_x, self._last_y)
+                self._dual_touch_active = False
+                self._scrcpy_single_active = False
+
             if self._touch_device is None and self._scrcpy_ctrl_sock is not None:
-                dw = self._phys_long or self._scrcpy_last_dims[0]
-                dh = self._phys_short or self._scrcpy_last_dims[1]
+                if self._phys_long is not None and self._phys_short is not None:
+                    if frame_w > 0 and frame_h > 0 and frame_w < frame_h:
+                        dw, dh = self._phys_short, self._phys_long
+                    else:
+                        dw, dh = self._phys_long, self._phys_short
+                elif frame_w > 0 and frame_h > 0:
+                    dw, dh = frame_w, frame_h
+                else:
+                    dw, dh = self._scrcpy_last_dims
                 scrcpy_action = 2 if self._scrcpy_single_active else 0
                 if scrcpy_action == 2 and (dev_x, dev_y) == self._scrcpy_last_single:
                     return (True, dev_x, dev_y)
@@ -657,10 +685,17 @@ class ADBBridge:
     def _on_scrcpy_ctrl_disconnected_locked(self, reason: str = "") -> None:
         """Single cleanup + notification path when scrcpy control socket disconnects."""
         had_sock = self._scrcpy_ctrl_sock is not None
-        self._cleanup_scrcpy_control_locked()
+        sock, port, proc = self._detach_scrcpy_control_locked()
         self._dual_touch_active = False
         self._scrcpy_single_active = False
         self._touch_active = False
+        if sock is not None or port is not None or proc is not None:
+            threading.Thread(
+                target=self._finalize_scrcpy_control,
+                args=(sock, port, proc),
+                name="ScrcpyCtrlCleanup",
+                daemon=True,
+            ).start()
         if had_sock:
             suffix = f" ({reason})" if reason else ""
             print(f"[ADB-TOUCH] scrcpy kontrol soketi koptu{suffix}")
@@ -682,17 +717,34 @@ class ADBBridge:
                         self._on_scrcpy_ctrl_disconnected_locked(str(exc))
                 return
 
-    def _cleanup_scrcpy_control_locked(self) -> None:
-        if self._scrcpy_ctrl_sock is not None:
+    def _detach_scrcpy_control_locked(
+        self,
+    ) -> Tuple[Optional[socket.socket], Optional[int], Optional[subprocess.Popen]]:
+        """Detach socket/port/process references under self._lock with zero blocking I/O."""
+        sock = self._scrcpy_ctrl_sock
+        port = self._scrcpy_ctrl_port
+        proc = self._scrcpy_ctrl_proc
+        self._scrcpy_ctrl_sock = None
+        self._scrcpy_ctrl_port = None
+        self._scrcpy_ctrl_proc = None
+        return (sock, port, proc)
+
+    def _finalize_scrcpy_control(
+        self,
+        sock: Optional[socket.socket],
+        port: Optional[int],
+        proc: Optional[subprocess.Popen],
+    ) -> None:
+        """Close socket, remove adb forward, and stop scrcpy-server outside self._lock."""
+        if sock is not None:
             try:
-                self._scrcpy_ctrl_sock.close()
+                sock.close()
             except OSError:
                 pass
-            self._scrcpy_ctrl_sock = None
-        if self._scrcpy_ctrl_port is not None:
+        if port is not None:
             try:
                 subprocess.run(
-                    self._adb_cmd("forward", "--remove", f"tcp:{self._scrcpy_ctrl_port}"),
+                    self._adb_cmd("forward", "--remove", f"tcp:{port}"),
                     capture_output=True,
                     timeout=1.5,
                     check=False,
@@ -700,17 +752,25 @@ class ADBBridge:
                 )
             except (FileNotFoundError, subprocess.SubprocessError):
                 pass
-            self._scrcpy_ctrl_port = None
-        if self._scrcpy_ctrl_proc is not None:
+        if proc is not None:
             try:
-                self._scrcpy_ctrl_proc.terminate()
-                self._scrcpy_ctrl_proc.wait(timeout=1.0)
+                proc.terminate()
+                proc.wait(timeout=1.0)
             except (OSError, subprocess.SubprocessError):
                 try:
-                    self._scrcpy_ctrl_proc.kill()
+                    proc.kill()
                 except OSError:
                     pass
-            self._scrcpy_ctrl_proc = None
+
+    def _cleanup_scrcpy_control_locked(self) -> None:
+        sock, port, proc = self._detach_scrcpy_control_locked()
+        if sock is not None or port is not None or proc is not None:
+            threading.Thread(
+                target=self._finalize_scrcpy_control,
+                args=(sock, port, proc),
+                name="ScrcpyCtrlCleanup",
+                daemon=True,
+            ).start()
 
     def reset_control_bridge_retry(self) -> None:
         with self._lock:
@@ -1008,7 +1068,6 @@ class ADBBridge:
                 self._touch_active = False
                 self._scrcpy_single_active = False
                 if not single_ok:
-                    self._dual_touch_active = False
                     ok = False
 
             if self._dual_touch_active:
@@ -1056,18 +1115,21 @@ class ADBBridge:
         """Release any active touch and terminate the persistent ADB shell."""
         self.release_touch()
         with self._lock:
-            self._cleanup_scrcpy_control_locked()
-            if self._proc is not None:
-                try:
-                    if self._proc.stdin:
-                        self._proc.stdin.write("exit\n")
-                        self._proc.stdin.flush()
-                    if hasattr(self._proc, "terminate"):
-                        self._proc.terminate()
-                    if hasattr(self._proc, "wait"):
-                        self._proc.wait(timeout=1.0)
-                except (OSError, subprocess.SubprocessError):
-                    if self._proc is not None and hasattr(self._proc, "kill"):
-                        self._proc.kill()
-                finally:
-                    self._proc = None
+            ctrl_sock, ctrl_port, ctrl_proc = self._detach_scrcpy_control_locked()
+            proc = self._proc
+            self._proc = None
+        self._finalize_scrcpy_control(ctrl_sock, ctrl_port, ctrl_proc)
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.write("exit\n")
+                    proc.stdin.flush()
+                if hasattr(proc, "terminate"):
+                    proc.terminate()
+                if hasattr(proc, "wait"):
+                    proc.wait(timeout=1.0)
+            except (OSError, subprocess.SubprocessError):
+                if hasattr(proc, "kill"):
+                    proc.kill()
+            finally:
+                self._proc = None

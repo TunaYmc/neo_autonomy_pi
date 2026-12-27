@@ -25,6 +25,7 @@ export class WizardPanel {
     this._alertBox = document.getElementById("alertBox");
     this._alertTitle = document.getElementById("alertTitle");
     this._alertMsg = document.getElementById("alertMsg");
+    this._btnClearCritical = document.getElementById("btnClearCritical");
     this._dsTelemetry = document.getElementById("dsTelemetry");
     this._estopLatchNote = document.getElementById("estopLatchNote");
 
@@ -138,6 +139,12 @@ export class WizardPanel {
       this._btnEstop.blur();
       this._ws.sendCommand("emergency_stop", {});
     });
+    if (this._btnClearCritical) {
+      this._btnClearCritical.addEventListener("click", () => {
+        this._btnClearCritical.blur();
+        this._ws.sendCommand("clear_critical_overlay", {});
+      });
+    }
 
     for (const btn of this._modeBtns) {
       btn.addEventListener("click", () => {
@@ -222,11 +229,11 @@ export class WizardPanel {
         setClassIfChanged(this._autoCalNote, data.ok ? "muted-line" : "warn-line");
         this._autoCalNote.hidden = false;
         if (this._store && typeof this._store.setToast === "function") {
-          this._store.setToast({
-            severity: data.ok ? "ok" : "warning",
-            title: data.ok ? "Otomatik Kalibrasyon" : "Algılanamadı",
-            instruction: msg,
-          });
+          this._store.setToast(
+            data.ok ? "info" : "warning",
+            data.ok ? "Otomatik Kalibrasyon" : "Algılanamadı",
+            msg
+          );
         }
         setTimeout(() => { this._autoCalNote.hidden = true; }, 4500);
       } catch (_e) {
@@ -311,6 +318,9 @@ export class WizardPanel {
       setClassIfChanged(this._alertBox, `alert-box alert-${activeAlert.severity || "info"}`);
       setTextIfChanged(this._alertTitle, activeAlert.title || "");
       setTextIfChanged(this._alertMsg, activeAlert.instruction || "");
+    }
+    if (this._btnClearCritical) {
+      this._btnClearCritical.hidden = !Boolean(s.critical_overlay);
     }
 
     // DualSense telemetry

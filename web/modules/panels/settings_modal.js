@@ -17,6 +17,7 @@ export class SettingsModal {
     this._schema = [];
     this._draft = {};
     this._activeTab = "Uçuş & Kontrol";
+    this._activeKeyCapture = null;
 
     this._btnClose.addEventListener("click", () => this.close());
     this._btnReset.addEventListener("click", () => {
@@ -49,6 +50,10 @@ export class SettingsModal {
   }
 
   close() {
+    if (this._activeKeyCapture) {
+      window.removeEventListener("keydown", this._activeKeyCapture, true);
+      this._activeKeyCapture = null;
+    }
     document.body.dataset.capturingKey = "0";
     this._modal.hidden = true;
     this._store.setSettingsOpen(false);
@@ -142,13 +147,22 @@ export class SettingsModal {
         btn.className = "btn key-capture-btn";
         btn.textContent = String(val || "Space");
         btn.onclick = () => {
+          if (this._activeKeyCapture) {
+            window.removeEventListener("keydown", this._activeKeyCapture, true);
+            this._activeKeyCapture = null;
+          }
           btn.textContent = "Tuşa basın...";
           document.body.dataset.capturingKey = "1";
           const onKey = (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
             window.removeEventListener("keydown", onKey, true);
+            if (this._activeKeyCapture === onKey) this._activeKeyCapture = null;
             document.body.dataset.capturingKey = "0";
+            if (ev.code === "Escape") {
+              btn.textContent = String(this._draft[item.key] || "");
+              return;
+            }
             const mapped = eventToQtKeyName(ev);
             if (!mapped.ok) {
               btn.textContent = String(this._draft[item.key] || "");
@@ -163,6 +177,7 @@ export class SettingsModal {
             this._draft[item.key] = mapped.key;
             btn.textContent = mapped.key;
           };
+          this._activeKeyCapture = onKey;
           window.addEventListener("keydown", onKey, true);
         };
         ctrlWrap.appendChild(btn);

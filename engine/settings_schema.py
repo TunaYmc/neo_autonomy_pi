@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import AppConfig
@@ -347,6 +348,9 @@ def validate_settings_dict(
             if isinstance(val, bool) or not isinstance(val, (int, float)):
                 errors[key] = "Tam sayı bekleniyor."
                 continue
+            if not math.isfinite(float(val)):
+                errors[key] = "Sonlu bir sayı bekleniyor."
+                continue
             iv = int(val)
             if float(val) != float(iv):
                 errors[key] = "Tam sayı bekleniyor."
@@ -361,6 +365,9 @@ def validate_settings_dict(
                 errors[key] = "Sayısal değer bekleniyor."
                 continue
             fv = float(val)
+            if not math.isfinite(fv):
+                errors[key] = "Sonlu bir sayı bekleniyor."
+                continue
             lo, hi = float(spec["min"]), float(spec["max"])
             if fv < lo or fv > hi:
                 errors[key] = f"Değer {lo}..{hi} aralığında olmalıdır."

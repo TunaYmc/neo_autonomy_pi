@@ -32,7 +32,7 @@ from core.vision_tracker import TrackResult, VisionTracker
 from engine.commands import Command, CommandAck, CommandQueue
 from engine.frame_source import DemoVideoSource, FrameSource, WindowCaptureSource
 from engine.joystick_detector import detect_virtual_joysticks
-from engine.profile_store import load_profile, save_profile_atomic
+from engine.profile_store import AsyncProfileSaver, load_profile
 from engine.settings_schema import (
     SETTINGS_KEYS,
     get_default_settings_dict,
@@ -216,6 +216,13 @@ class FlightEngine:
         self._watchdog_thread: Optional[threading.Thread] = None
         self._bb_stop_thread: Optional[threading.Thread] = None
         self._model_thread: Optional[threading.Thread] = None
+        self._profile_saver = AsyncProfileSaver()
+        self._reconnect_pending = threading.Event()
+        self._cross_thread_lock = threading.Lock()
+        self._watchdog_alert_pending: Optional[Tuple[str, Alert]] = None
+        self._frame_src_busy = False
+        self._frame_src_op_thread: Optional[threading.Thread] = None
+        self._frame_src_op_lock = threading.Lock()
         self._closed = False
 
         # Manual sticks callback (PORT: MainWindow.__init__)
@@ -431,14 +438,7 @@ class FlightEngine:
             self.ai_log.emit("controller_reconnected")
         self._controller_connected = True
         self._controller_active = True
-        self._emit_event(
-            "mode",
-            {
-                "title": "Bağlantı Yeniden Kuruldu",
-                "instruction": "Bağlantı yeniden kuruldu. Takip kapalı.",
-            },
-        )
-        self._publish_snapshot()
+        self._reconnect_pending.set()
 
     def on_controller_disconnected(self) -> None:
         if self.ai_log is not None:
@@ -572,7 +572,7 @@ class FlightEngine:
             "max_speed_pct": self._max_speed_pct,
             "advanced_settings": self._collect_settings_dict(),
         }
-        save_profile_atomic(self._profile_path(), payload)
+        self._profile_saver.schedule(self._profile_path(), payload)
 
     @staticmethod
     def _clamp_frame_touch(
@@ -713,6 +713,27 @@ class FlightEngine:
             self._publish_snapshot()
             return
 
+        if self._reconnect_pending.is_set():
+            self._reconnect_pending.clear()
+            self._emit_event(
+                "mode",
+                {
+                    "title": "Bağlantı Yeniden Kuruldu",
+                    "instruction": "Bağlantı yeniden kuruldu. Takip kapalı.",
+                },
+            )
+            self._publish_snapshot()
+
+        with self._cross_thread_lock:
+            wd_pending = self._watchdog_alert_pending
+            self._watchdog_alert_pending = None
+        if wd_pending is not None:
+            wd_instr, wd_alert = wd_pending
+            self._critical_overlay = wd_instr
+            self._latest_alert = wd_alert
+            self._emit_event("critical", {"title": wd_alert.title, "instruction": wd_instr})
+            self._publish_snapshot()
+
         # Immediate emergency stop flag bypasses command queue
         if self._estop_flag.is_set():
             self._estop_flag.clear()
@@ -731,7 +752,9 @@ class FlightEngine:
             self.emergency_stop()
             self._publish_snapshot()
             return
-        if self.dualsense.consume_disconnect_event() and self._autonomy_active:
+        if self.dualsense.consume_disconnect_event() and (
+            self._autonomy_active or ds_active or self.adb.is_touch_active
+        ):
             self._on_dualsense_disconnected()
             self._publish_snapshot()
             return
@@ -746,8 +769,16 @@ class FlightEngine:
         ok, frame, frame_ts = active_src.get_latest_frame_with_ts()
 
         if ok and frame is not None:
+            with self._latest_frame_lock:
+                is_new_frame = frame is not self._latest_raw_frame or frame_ts != self._latest_raw_frame_ts
+                if frame is not self._latest_raw_frame:
+                    self._frame_seq += 1
+                self._latest_raw_frame = frame
+                self._latest_raw_frame_ts = frame_ts
+
             if not active_src.last_frame_is_stale:
-                self.health.mark_frame_received()
+                if demo_mode or is_new_frame:
+                    self.health.mark_frame_received()
             else:
                 if self._autonomy_active:
                     alert = Alert("critical", "Görüntü Durdu", "Yeni video karesi alınamadı; takip durduruldu. Kontrolü devralın.")
@@ -758,12 +789,6 @@ class FlightEngine:
             # (3) Frame size & default joystick geometry
             fh, fw = frame.shape[:2]
             self._last_frame_h, self._last_frame_w = fh, fw
-            with self._latest_frame_lock:
-                is_new_frame = frame is not self._latest_raw_frame or frame_ts != self._latest_raw_frame_ts
-                if frame is not self._latest_raw_frame:
-                    self._frame_seq += 1
-                self._latest_raw_frame = frame
-                self._latest_raw_frame_ts = frame_ts
             self._sync_default_joystick_geometry(fw, fh)
 
             # (4) Submit frame to InferenceWorker & check worker failures
@@ -799,13 +824,12 @@ class FlightEngine:
                         self.tracker.set_yaw_search_active(False)
                         self._on_target_lost()
                 else:
-                    safe_mode_off = self.pd.speed_limit_pct > (
-                        self.config.safe_mode_speed_limit + 1e-6
-                    )
+                    safe_mode_off = not self._safe_mode_enabled
                     if (
                         self.config.yaw_search_enabled
                         and safe_mode_off
                         and self.adb.supports_dual_touch
+                        and self._left_joystick_center is not None
                     ):
                         self._yaw_search_active = True
                         self._yaw_search_start_ts = time.monotonic()
@@ -875,9 +899,7 @@ class FlightEngine:
                         if not self._was_coasting:
                             self.pd.sync_slew_to_zero()
                             self._was_coasting = True
-                        safe_mode_off = self.pd.speed_limit_pct > (
-                            self.config.safe_mode_speed_limit + 1e-6
-                        )
+                        safe_mode_off = not self._safe_mode_enabled
                         if (
                             self.config.coast_soft_taper_enabled
                             and safe_mode_off
@@ -1227,24 +1249,52 @@ class FlightEngine:
         if not phone_ok and self._scrcpy_started and not is_demo:
             self._scrcpy_started = False
             self._next_scrcpy_retry_ts = 0.0
-            self.frame_source.stop()
+            self._dispatch_frame_source_op("stop")
         elif phone_ok and not self._scrcpy_started and not is_demo:
             now_retry = time.monotonic()
             if now_retry >= self._next_scrcpy_retry_ts:
-                started = bool(self.frame_source.start())
-                if started:
-                    self._scrcpy_started = True
-                    self._next_scrcpy_retry_ts = 0.0
-                else:
-                    self._next_scrcpy_retry_ts = now_retry + 2.5
-                    src_err = getattr(self.frame_source, "last_error", "")
-                    if src_err:
-                        self._latest_alert = Alert("warning", "Video Akışı Bekleniyor", src_err)
+                self._dispatch_frame_source_op("start")
 
         if self._step == 1 and (is_demo or phone_ok):
             self._set_step(3 if self._joystick_center is not None else 2)
 
         self._publish_snapshot()
+
+    def _dispatch_frame_source_op(self, op: str) -> None:
+        """Run blocking frame_source.start()/stop() off the 60 Hz main loop."""
+        with self._frame_src_op_lock:
+            if self._frame_src_busy:
+                return
+            self._frame_src_busy = True
+
+        def _worker() -> None:
+            try:
+                if op == "stop":
+                    try:
+                        self.frame_source.stop()
+                    except Exception as exc:
+                        print(f"[FRAME-SRC-ERR] stop failed: {exc}")
+                elif op == "start":
+                    started = False
+                    try:
+                        started = bool(self.frame_source.start())
+                    except Exception as exc:
+                        print(f"[FRAME-SRC-ERR] start failed: {exc}")
+                    if started:
+                        self._scrcpy_started = True
+                        self._next_scrcpy_retry_ts = 0.0
+                    else:
+                        self._next_scrcpy_retry_ts = time.monotonic() + 2.5
+                        src_err = getattr(self.frame_source, "last_error", "")
+                        if src_err:
+                            self._latest_alert = Alert("warning", "Video Akışı Bekleniyor", src_err)
+            finally:
+                with self._frame_src_op_lock:
+                    self._frame_src_busy = False
+
+        t = threading.Thread(target=_worker, name=f"FrameSrc-{op}", daemon=True)
+        self._frame_src_op_thread = t
+        t.start()
 
     @staticmethod
     def _get_win_user_handle_count() -> Optional[int]:
@@ -1305,6 +1355,9 @@ class FlightEngine:
             path = str(args.get("file_path", "")).strip()
             if not path:
                 return CommandAck(cmd.cmd_id, False, "invalid_file")
+            if self._scrcpy_started:
+                self._scrcpy_started = False
+                self._dispatch_frame_source_op("stop")
             if self.demo_source.start_file(path):
                 self._critical_overlay = ""
                 if self._step == 1:
@@ -1316,6 +1369,7 @@ class FlightEngine:
                 self._set_tracking(False)
                 self.demo_source.stop()
                 self._scrcpy_started = False
+                self._next_scrcpy_retry_ts = 0.0
                 self._last_frame_w = 0
                 self._last_frame_h = 0
                 self._fps_smooth = 0.0
@@ -1325,6 +1379,14 @@ class FlightEngine:
             if not self.blackbox.is_active:
                 return CommandAck(cmd.cmd_id, False, "blackbox_inactive")
             self._trigger_manual_bookmark("Web Arayuz (G)")
+            return CommandAck(cmd.cmd_id, True, "ok")
+        if name in ("clear_critical_overlay", "ack_critical_alert"):
+            _health_st, health_alert = self.health_worker.get_latest()
+            _err_cnt, _consec, inf_failed, _last_err = self.inference_worker.get_error_stats()
+            if (not self.demo_source.is_demo_mode and health_alert.severity == "critical") or inf_failed:
+                return CommandAck(cmd.cmd_id, False, "critical_condition_persists")
+            self._critical_overlay = ""
+            self.adb.clear_estop_latch()
             return CommandAck(cmd.cmd_id, True, "ok")
         if name == "shutdown":
             self._shutdown_requested = True
@@ -1350,6 +1412,9 @@ class FlightEngine:
             return CommandAck(cmd_id, False, "stale_frame")
         if self._critical_overlay:
             return CommandAck(cmd_id, False, "critical_alert_active")
+        _health_st, health_alert = self.health_worker.get_latest()
+        if not self.demo_source.is_demo_mode and health_alert.severity == "critical":
+            return CommandAck(cmd_id, False, "critical_health_active")
         if self.tracker.locked_track_id is None:
             return CommandAck(cmd_id, False, "no_locked_target")
 
@@ -1832,15 +1897,16 @@ class FlightEngine:
             )
         return ok
 
-    def _wait_blackbox_stop(self) -> None:
+    def _wait_blackbox_stop(self, timeout: float = 5.0) -> None:
         if self._bb_stop_thread is not None and self._bb_stop_thread.is_alive():
-            self._bb_stop_thread.join(timeout=5.0)
-        self._bb_stop_thread = None
+            self._bb_stop_thread.join(timeout=timeout)
+        if self._bb_stop_thread is None or not self._bb_stop_thread.is_alive():
+            self._bb_stop_thread = None
 
     def _stop_blackbox_async(self) -> None:
         if not self.blackbox.is_active:
             return
-        self._wait_blackbox_stop()
+        self._wait_blackbox_stop(timeout=0.05)
         t = threading.Thread(
             target=self.blackbox.stop_session,
             name="BlackBoxStopThread",
@@ -1852,7 +1918,12 @@ class FlightEngine:
     def _ui_watchdog_loop(self) -> None:
         """PORT: MainWindow._ui_watchdog_loop"""
         while not self._watchdog_stop_event.wait(0.05):
-            if not self._autonomy_active:
+            active_touch = (
+                self._autonomy_active
+                or self._last_ds_sticks[4]
+                or self.adb.is_touch_active
+            )
+            if not active_touch:
                 continue
             elapsed = time.monotonic() - self._heartbeat_ts
             if elapsed > self.config.ui_watchdog_timeout_sec:
@@ -1866,16 +1937,17 @@ class FlightEngine:
                 else:
                     title = "Sanal Joystick Bırakılamadı! Kontrolü Devralın"
                     instr = "UI donması sonrası sanal joystick bırakma komutu başarısız oldu!"
-                self._critical_overlay = instr
-                self._latest_alert = Alert("critical", title, instr)
-                self._emit_event("critical", {"title": title, "instruction": instr})
+                with self._cross_thread_lock:
+                    self._watchdog_alert_pending = (instr, Alert("critical", title, instr))
 
     def _set_tracking(self, active: bool, emergency: bool = False) -> bool:
         """PORT: MainWindow._set_tracking"""
         if active:
             if self._controller_disconnect_pending.is_set():
                 return False
-            self._wait_blackbox_stop()
+            self._heartbeat_ts = time.monotonic()
+            self._wait_blackbox_stop(timeout=0.15)
+            self._heartbeat_ts = time.monotonic()
             self.adb.clear_estop_latch()
             if self._controller_disconnect_pending.is_set():
                 self.adb.release_touch(emergency=True)
@@ -2176,6 +2248,7 @@ class FlightEngine:
         if self._watchdog_thread is not None:
             self._watchdog_thread.join(timeout=1.0)
         self._save_calibration_profile()
+        self._profile_saver.close(timeout=2.0)
         self._wait_blackbox_stop()
         self.blackbox.stop_session()
         self.capture_worker.stop()

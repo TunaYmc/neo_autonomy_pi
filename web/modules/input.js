@@ -81,8 +81,10 @@ export class InputController {
   }
 
   _wirePointer() {
-    this._canvas.addEventListener("mousedown", (ev) => {
-      if (ev.button !== 0) return;
+    this._lastRadiusSendAt = 0;
+
+    this._canvas.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
       const s = this._store.state;
       if (!s || s.frame_w <= 0 || s.frame_h <= 0) return;
       const rect = this._canvas.getBoundingClientRect();
@@ -94,21 +96,30 @@ export class InputController {
       if (handleSide) {
         this._dragMode = "handle";
         this._dragSide = handleSide;
+        if (this._canvas.setPointerCapture) {
+          try { this._canvas.setPointerCapture(ev.pointerId); } catch (_e) {}
+        }
         return;
       }
 
       this._dragMode = "roi";
       this._startClient = { x: ev.clientX, y: ev.clientY };
       this._startCss = { x: cssX, y: cssY };
+      if (this._canvas.setPointerCapture) {
+        try { this._canvas.setPointerCapture(ev.pointerId); } catch (_e) {}
+      }
     });
 
-    window.addEventListener("mousemove", (ev) => {
+    window.addEventListener("pointermove", (ev) => {
       if (!this._dragMode) return;
       const s = this._store.state;
       if (!s || s.frame_w <= 0 || s.frame_h <= 0) return;
       const rect = this._canvas.getBoundingClientRect();
 
       if (this._dragMode === "handle" && this._dragSide) {
+        const now = performance.now();
+        if (now - this._lastRadiusSendAt < 40) return;
+        this._lastRadiusSendAt = now;
         const pt = clientToFrame(ev.clientX, ev.clientY, rect, s.frame_w, s.frame_h);
         if (!pt) return;
         const center = this._dragSide === "LEFT" ? s.joystick.left.center : s.joystick.right.center;
@@ -133,7 +144,7 @@ export class InputController {
       }
     });
 
-    window.addEventListener("mouseup", (ev) => {
+    const endPointer = (ev) => {
       if (!this._dragMode) return;
       const mode = this._dragMode;
       const startClient = this._startClient;
@@ -143,7 +154,7 @@ export class InputController {
       this._startCss = null;
       this._store.setRoiDraft(null);
 
-      if (mode !== "roi" || !startClient) return;
+      if (ev.type === "pointercancel" || mode !== "roi" || !startClient) return;
       const s = this._store.state;
       if (!s || s.frame_w <= 0 || s.frame_h <= 0) return;
       const rect = this._canvas.getBoundingClientRect();
@@ -172,7 +183,10 @@ export class InputController {
           });
         }
       }
-    });
+    };
+
+    window.addEventListener("pointerup", endPointer);
+    window.addEventListener("pointercancel", endPointer);
 
     this._canvas.addEventListener(
       "wheel",

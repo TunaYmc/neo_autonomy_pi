@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import random
 import shutil
 import socket
@@ -156,9 +157,11 @@ class DirectStreamSource:
         self._av = av_module
 
         self._lock = threading.Lock()
+        self._transport_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._proc: Optional[subprocess.Popen[bytes]] = None
+        self._proc_output_tail: deque[str] = deque(maxlen=20)
         self._sock: Optional[socket.socket] = None
         self._fwd_port: Optional[int] = None
 
@@ -262,6 +265,8 @@ class DirectStreamSource:
         if push_res.returncode != 0:
             self.last_error = f"scrcpy-server push başarısız: {push_res.stderr.strip()}"
             return None
+        if self._stop_event.is_set():
+            return None
 
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tmp_s:
             tmp_s.bind(("127.0.0.1", 0))
@@ -279,7 +284,11 @@ class DirectStreamSource:
         if fwd_res.returncode != 0:
             self.last_error = f"adb forward başarısız: {fwd_res.stderr.strip()}"
             return None
-        self._fwd_port = port
+        with self._transport_lock:
+            self._fwd_port = port
+        if self._stop_event.is_set():
+            self._cleanup_transport()
+            return None
 
         bps = self._parse_bitrate_bps(self._bitrate)
         base_cmd = [
@@ -314,25 +323,35 @@ class DirectStreamSource:
             ]
         )
         for idx, cmd in enumerate(attempts):
-            self._proc = subprocess.Popen(
+            if self._stop_event.is_set():
+                return None
+            proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 creationflags=_win_no_window_flags(),
             )
+            with self._transport_lock:
+                self._proc_output_tail.clear()
+                self._proc = proc
+            out_stream = getattr(proc, "stdout", None) or getattr(proc, "stderr", None)
+            if out_stream is not None:
+                threading.Thread(
+                    target=self._drain_proc_output,
+                    args=(out_stream,),
+                    name="DirectStreamLogDrain",
+                    daemon=True,
+                ).start()
+            if self._stop_event.is_set():
+                self._cleanup_transport()
+                return None
 
             deadline = time.monotonic() + 6.0
             early_exit = False
             while time.monotonic() < deadline and not self._stop_event.is_set():
-                if self._proc.poll() is not None:
-                    err = ""
-                    out_stream = getattr(self._proc, "stdout", None) or getattr(self._proc, "stderr", None)
-                    if out_stream is not None:
-                        try:
-                            err = out_stream.read().decode("utf-8", errors="replace").strip()
-                        except Exception:
-                            pass
+                if proc.poll() is not None:
+                    err = self._read_proc_stderr()
                     self.last_error = f"scrcpy-server erken kapandı: {err}"
                     early_exit = True
                     break
@@ -342,7 +361,12 @@ class DirectStreamSource:
                     if len(dummy) == 1:
                         cand.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                         cand.settimeout(0.5)
-                        self._sock = cand
+                        if self._stop_event.is_set():
+                            cand.close()
+                            self._cleanup_transport()
+                            return None
+                        with self._transport_lock:
+                            self._sock = cand
                         return cand
                     cand.close()
                 except OSError:
@@ -351,7 +375,8 @@ class DirectStreamSource:
             if early_exit and idx == 0 and not self._skip_codec_options and not self._stop_event.is_set():
                 print("[FRAME-SRC] video_codec_options ile başlatılamadı; varsayılan kodlayıcı ayarlarıyla yeniden deneniyor.")
                 self._skip_codec_options = True
-                self._proc = None
+                with self._transport_lock:
+                    self._proc = None
                 continue
             if not early_exit:
                 self.last_error = "scrcpy-server video soketi zaman aşımına uğradı."
@@ -359,40 +384,75 @@ class DirectStreamSource:
 
         return None
 
+    def _drain_proc_output(self, stream: Any) -> None:
+        """Continuously drain scrcpy-server stdout/stderr pipe to prevent 64 KB deadlock."""
+        try:
+            for raw_line in iter(stream.readline, b""):
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip() if isinstance(raw_line, (bytes, bytearray)) else str(raw_line).strip()
+                if line:
+                    with self._transport_lock:
+                        self._proc_output_tail.append(line)
+        except Exception:
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
     def _read_proc_stderr(self) -> str:
-        proc = self._proc
+        with self._transport_lock:
+            proc = self._proc
+            tail = "\n".join(self._proc_output_tail).strip()
+        if tail:
+            return tail
         if proc is None:
             return ""
+        try:
+            proc.wait(timeout=0.3)
+        except Exception:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.3)
+            except Exception:
+                pass
+        with self._transport_lock:
+            tail = "\n".join(self._proc_output_tail).strip()
+        if tail:
+            return tail
         stream = getattr(proc, "stdout", None) or getattr(proc, "stderr", None)
         if stream is None:
             return ""
         try:
-            proc.wait(timeout=0.8)
-        except Exception:
-            try:
-                proc.terminate()
-                proc.wait(timeout=0.4)
-            except Exception:
-                pass
-        try:
-            return stream.read().decode("utf-8", errors="replace").strip()
+            raw = stream.read()
+            if isinstance(raw, (bytes, bytearray)):
+                return raw.decode("utf-8", errors="replace").strip()
+            return str(raw).strip()
         except Exception:
             return ""
 
     def _cleanup_transport(self) -> None:
-        if self._sock is not None:
+        with self._transport_lock:
+            sock = self._sock
+            fwd_port = self._fwd_port
+            proc = self._proc
+            self._sock = None
+            self._fwd_port = None
+            self._proc = None
+        if sock is not None:
             try:
-                self._sock.close()
+                sock.close()
             except OSError:
                 pass
-            self._sock = None
-        if self._fwd_port is not None:
+        if fwd_port is not None:
             adb_exe = shutil.which("adb")
             if adb_exe is not None:
                 adb_prefix = [adb_exe, "-s", self._device_serial] if self._device_serial else [adb_exe]
                 try:
                     subprocess.run(
-                        [*adb_prefix, "forward", "--remove", f"tcp:{self._fwd_port}"],
+                        [*adb_prefix, "forward", "--remove", f"tcp:{fwd_port}"],
                         capture_output=True,
                         timeout=1.5,
                         check=False,
@@ -400,17 +460,23 @@ class DirectStreamSource:
                     )
                 except Exception:
                     pass
-            self._fwd_port = None
-        if self._proc is not None:
+        if proc is not None:
             try:
-                self._proc.terminate()
-                self._proc.wait(timeout=1.0)
+                proc.terminate()
+                proc.wait(timeout=1.0)
             except Exception:
                 try:
-                    self._proc.kill()
+                    proc.kill()
+                    proc.wait(timeout=0.5)
                 except Exception:
                     pass
-            self._proc = None
+            for s_name in ("stdout", "stderr"):
+                st = getattr(proc, s_name, None)
+                if st is not None:
+                    try:
+                        st.close()
+                    except Exception:
+                        pass
 
     def _create_codec(self) -> Any:
         av = self._get_av()

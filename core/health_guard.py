@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from config import AppConfig
 
@@ -33,8 +33,7 @@ class HealthGuard:
 
     _BATTERY_LEVEL_RE = re.compile(r"level:\s*(\d+)")
     _SURFACE_ORIENT_RE = re.compile(r"SurfaceOrientation:\s*(\d+)")
-    _cached_battery: Optional[int] = None
-    _cached_battery_ts: float = 0.0
+    _battery_cache: Dict[str, Tuple[int, float]] = {}
 
     def __init__(
         self,
@@ -238,10 +237,12 @@ class HealthGuard:
 
     @classmethod
     def get_battery_level(cls, device_serial: Optional[str] = None) -> Optional[int]:
-        """Query `adb shell dumpsys battery` (cached for 15s) and return percentage (0-100)."""
+        """Query `adb shell dumpsys battery` (per-serial cache 15s, stale expiry 60s)."""
         now = time.monotonic()
-        if cls._cached_battery is not None and (now - cls._cached_battery_ts) < 15.0:
-            return cls._cached_battery
+        key = device_serial.strip() if device_serial and device_serial.strip() else "__default__"
+        cached = cls._battery_cache.get(key)
+        if cached is not None and (now - cached[1]) < 15.0:
+            return cached[0]
         try:
             res = subprocess.run(
                 cls._adb_cmd(device_serial, "shell", "dumpsys", "battery"),
@@ -254,14 +255,18 @@ class HealthGuard:
                 creationflags=_win_no_window_flags(),
             )
         except (FileNotFoundError, subprocess.SubprocessError):
-            return cls._cached_battery
+            if cached is not None and (now - cached[1]) < 60.0:
+                return cached[0]
+            return None
 
-        match = cls._BATTERY_LEVEL_RE.search(res.stdout)
+        match = cls._BATTERY_LEVEL_RE.search(res.stdout or "")
         if not match:
-            return cls._cached_battery
-        cls._cached_battery = int(match.group(1))
-        cls._cached_battery_ts = now
-        return cls._cached_battery
+            if cached is not None and (now - cached[1]) < 60.0:
+                return cached[0]
+            return None
+        level = int(match.group(1))
+        cls._battery_cache[key] = (level, now)
+        return level
 
     def evaluate_device_health(
         self,

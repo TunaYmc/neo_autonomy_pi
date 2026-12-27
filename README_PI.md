@@ -6,7 +6,7 @@
 - **YOLOv8n NCNN (4 CPU Thread, `imgsz=320`):** CPU üzerinde NCNN çıkarımı; `.pt` dosyası varsa ilk açılışta/kurulumda NCNN'e otomatik dönüştürülüp `gc.collect()` ile bellek temizlenir.
 - **Stale Frame Drop:** Çıkarım süresi döngüyü aşarsa eski kareler biriktirilmez, yalnızca en güncel kare işlenir.
 - **Hafif Bağımlılıklar (`requirements-pi.txt`):** Masaüstü GUI zorunluluğu yoktur. `evdev`/`pygame` yoksa sistem uyarı verip kolsuz modda çalışmaya devam eder.
-- **RTH / Pose Devre Dışı:** `enable_pose_model=False` ve `rth_enabled=False` ile `yolov8n-pose` yüklenmez.
+- **RTH / Pose Devre Dışı:** RTH ve `yolov8n-pose` bu sürümde yer almaz; yalnızca `yolov8n` algılama modeli yüklenir.
 - **Headless + Kalıcı Servis (`--headless --service`):** `0.0.0.0:8000` üzerinden LAN'daki telefon/tarayıcıdan erişilir. Tarayıcı sekmesi kapandığında drone takip durdurulur ve joystick bırakma komutu denenir, ancak sunucu yeniden bağlanmaya hazır şekilde çalışmaya devam eder.
 
 ---

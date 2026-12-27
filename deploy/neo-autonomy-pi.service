@@ -2,12 +2,16 @@
 Description=Neo Autonomy Pi — Headless Autonomous Drone Tracker
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 # DualSense (evdev) ve USB ADB icin Pi kullanicisi input ve plugdev gruplarinda olmali.
 User=pi
+SupplementaryGroups=input plugdev
 WorkingDirectory=/home/pi/neo_autonomy_pi
+EnvironmentFile=-/etc/neo-autonomy-pi.env
 Environment=OMP_NUM_THREADS=3
 Environment=OPENBLAS_NUM_THREADS=3
 Environment=NEO_NCNN_THREADS=3
@@ -15,6 +19,8 @@ Environment=NEO_INFERENCE_IMGSZ=320
 # Istege bagli sabit LAN erisim tokeni:
 # Environment=NEO_WEB_TOKEN=degistirin_guclu_token
 ExecStart=/home/pi/neo_autonomy_pi/venv/bin/python /home/pi/neo_autonomy_pi/web_main.py --headless --service --host 0.0.0.0 --port 8000
+KillMode=mixed
+TimeoutStopSec=10
 Restart=on-failure
 RestartSec=3
 

@@ -36,15 +36,9 @@
 | `_on_flight_profile_changed` | Sinematik/Dengeli/Dinamik seçimi | Preset tablosundan PD ve EMA kazançlarını uygular, profil kaydeder | `_flight_profile` | `pd.set_expo_factor`, `pd.set_slew_rate`, `pd.set_jerk_scale`, `tracker.set_ema_alphas` |
 | `_on_follow_distance_changed` | Takip Mesafesi kaydırıcısı (`-50..+50`) | Göreli takip mesafe oranını günceller | `_follow_distance_pct` | `tracker.set_relative_distance_offset` |
 | `_on_max_speed_changed` | Maksimum Hız kaydırıcısı (`20..100`) | Safe mode tavanına sıkıştırır, PD hız limitini günceller, profil kaydeder | `_max_speed_pct` | `pd.set_speed_limit` |
-| `_on_rth_enabled_changed` | (Kapsam dışı / RTH) | Config ve profili günceller | `_rth_enabled` | — |
-| `_on_pilot_capture_mode_changed` | (Kapsam dışı / Pilot) | Pilot yakalama modunu açar/kapatır | `_pilot_capture_mode` | `tracker.set_pilot_capture_mode` |
-| `_on_pilot_save_requested` | (Kapsam dışı / Pilot) | Pilot profilini kilitler | `_pilot_capture_mode` | `tracker.capture_pilot_profile`, `tracker.set_pilot_capture_mode` |
-| `_on_pilot_reset_requested` | (Kapsam dışı / Pilot) | Pilot profilini temizler | — | `tracker.clear_pilot_profile` |
 | `_toggle_tracking` | Takibi Başlat/Durdur butonu veya Space | Adım 4, mod != MANUAL ve hedef varsa `_set_tracking` çağırır | `_is_tracking` | — |
 | `_set_tracking` | `_toggle_tracking` / güvenlik olayları | Başlatırken estop kilidini açar, PD sıfırlar, kara kutu oturumu başlatır; durdururken ADB dokunuşu bırakır, kara kutuyu asenkron kapatır | `_is_tracking`, `_yaw_search_active`, `_was_coasting`, `_last_track_seq`, `_last_inf_frame_ts`, `_ego_motion_ema_px`, `_prev_cmd_tuple` | `adb.clear_estop_latch`, `adb.release_touch`, `dualsense.set_autonomous_active`, `health.mark_frame_received`, `pd.reset`, `tracker.set_yaw_search_active`, `tracker.set_ego_motion_px`, `blackbox.start_session`, `blackbox.stop_session` |
 | `_on_watchdog_triggered` | Watchdog sinyali | Acil takibi durdurur ve kritik katman gösterir | `_is_tracking` | `adb.release_touch` |
-| `_toggle_rth` | (Kapsam dışı / RTH) | RTH başlatır/durdurur | `_rth_active` | `rth_controller.*` |
-| `_on_rth_stick_override` | (Kapsam dışı / RTH) | RTH durdurup MANUAL moda geçer | `_rth_active`, `_flight_mode` | — |
 | `_on_dualsense_disconnected` | DualSense kopma olayı | Acil takibi durdurur, kritik uyarı verir | `_is_tracking` | `adb.release_touch` |
 | `_on_dualsense_manual_sticks` | DualSense manuel çubuk aktifken | Demo değilse kare sınırına sıkıştırıp tek/çift dokunuş gönderir | — | `adb.send_dual_touch`, `adb.send_touch_move`, `adb.release_touch` |
 | `_on_dualsense_override` | Sağ çubuk müdahalesi | Kara kutuya `PILOT_OVERRIDE` yazar, takibi durdurup `MANUAL` moda geçer | `_is_tracking`, `_flight_mode` | `blackbox.trigger_incident`, `adb.release_touch` |

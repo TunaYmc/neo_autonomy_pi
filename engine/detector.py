@@ -68,6 +68,27 @@ def resolve_model_path(
     return pt_path
 
 
+def _warn_ncnn_imgsz_mismatch(ncnn_dir: Path, target_imgsz: int) -> None:
+    meta_path = ncnn_dir / "metadata.yaml"
+    if not meta_path.is_file():
+        return
+    try:
+        import re
+
+        txt = meta_path.read_text(encoding="utf-8", errors="ignore")
+        m = re.search(r"imgsz\s*:\s*(?:\[\s*|-\s*)?(\d+)", txt)
+        if not m:
+            return
+        exported_imgsz = int(m.group(1))
+        if exported_imgsz != int(target_imgsz):
+            print(
+                f"[DETECTOR] Uyari: NCNN modeli imgsz={exported_imgsz} ile export edilmis, "
+                f"yapilandirma imgsz={int(target_imgsz)} ({ncnn_dir})."
+            )
+    except OSError:
+        pass
+
+
 def ensure_ncnn_model(
     pt_path: str,
     *,
@@ -78,8 +99,12 @@ def ensure_ncnn_model(
     yolo_cls: Any = None,
 ) -> str:
     """Resolve NCNN model directory, auto-exporting from `.pt` and calling `gc.collect()` if missing."""
+    target_imgsz = max(160, int(imgsz))
     resolved = resolve_model_path(pt_path, use_ncnn=use_ncnn, models_dir=models_dir)
-    if not use_ncnn or is_valid_ncnn_dir(Path(resolved)) or not auto_export:
+    if use_ncnn and is_valid_ncnn_dir(Path(resolved)):
+        _warn_ncnn_imgsz_mismatch(Path(resolved), target_imgsz)
+        return resolved
+    if not use_ncnn or not auto_export:
         return resolved
 
     if yolo_cls is None:
@@ -91,7 +116,6 @@ def ensure_ncnn_model(
             print(f"[DETECTOR] ultralytics yuklenemedi, NCNN donusumu atlandi: {exc}")
             return resolved
 
-    target_imgsz = max(160, int(imgsz))
     source_pt = Path(resolved)
     if not source_pt.is_file() and models_dir and not Path(pt_path).is_absolute():
         m_dir = Path(models_dir)

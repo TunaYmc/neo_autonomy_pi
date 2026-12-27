@@ -5,8 +5,66 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
+
+
+class AsyncProfileSaver:
+    """Debounced single-worker background writer for calibration_profile.json."""
+
+    def __init__(self, debounce_sec: float = 0.15) -> None:
+        self._debounce_sec = max(0.01, float(debounce_sec))
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._pending: Optional[Tuple[Path, Dict[str, Any]]] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def schedule(self, path: Path, payload: Dict[str, Any]) -> None:
+        with self._lock:
+            self._pending = (Path(path), json.loads(json.dumps(payload)))
+            if self._thread is None or not self._thread.is_alive():
+                self._stop.clear()
+                self._thread = threading.Thread(
+                    target=self._worker_loop, name="ProfileSaverThread", daemon=True
+                )
+                self._thread.start()
+        self._wake.set()
+
+    def _worker_loop(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait()
+            self._wake.clear()
+            if self._stop.wait(self._debounce_sec):
+                break
+            self._write_pending_once()
+        self._write_pending_once()
+
+    def _write_pending_once(self) -> bool:
+        with self._lock:
+            item = self._pending
+            self._pending = None
+        if item is None:
+            return False
+        path, payload = item
+        return save_profile_atomic(path, payload)
+
+    def flush(self, timeout: float = 2.0) -> None:
+        self._write_pending_once()
+        t = self._thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            self._wake.set()
+            t.join(timeout=timeout)
+
+    def close(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        t = self._thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=timeout)
+        self._write_pending_once()
+        self._thread = None
 
 
 def load_profile(path: Path) -> Optional[Dict[str, Any]]:

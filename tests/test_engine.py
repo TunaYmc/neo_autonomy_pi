@@ -876,19 +876,22 @@ class CenterLockTests(unittest.TestCase):
                 )
                 self.assertAlmostEqual(det_rb.cx, 800.0)
                 self.assertAlmostEqual(det_rb.cy, 480.0)
-                out_rb = eng.pd.compute(
-                    target_cx=det_rb.cx,
-                    current_area=det_rb.area,
-                    target_area=det_rb.area,
-                    frame_width=1280,
-                    joy_cx=1000.0,
-                    joy_cy=500.0,
-                    dt=0.03,
-                    left_joy_cx=280.0,
-                    left_joy_cy=500.0,
-                    target_cy=det_rb.cy,
-                    frame_height=720,
-                )
+                out_rb = None
+                for _ in range(20):
+                    out_rb = eng.pd.compute(
+                        target_cx=det_rb.cx,
+                        current_area=det_rb.area,
+                        target_area=det_rb.area,
+                        frame_width=1280,
+                        joy_cx=1000.0,
+                        joy_cy=500.0,
+                        dt=0.03,
+                        left_joy_cx=280.0,
+                        left_joy_cy=500.0,
+                        target_cy=det_rb.cy,
+                        frame_height=720,
+                    )
+                assert out_rb is not None
                 self.assertGreater(out_rb.err_x, 0.0)
                 self.assertGreater(out_rb.err_y, 0.0)
                 self.assertGreater(out_rb.roll_offset, 0.0)
@@ -907,19 +910,22 @@ class CenterLockTests(unittest.TestCase):
                     x2=520.0,
                     y2=300.0,
                 )
-                out_lt = eng.pd.compute(
-                    target_cx=det_lt.cx,
-                    current_area=det_lt.area,
-                    target_area=det_lt.area,
-                    frame_width=1280,
-                    joy_cx=1000.0,
-                    joy_cy=500.0,
-                    dt=0.03,
-                    left_joy_cx=280.0,
-                    left_joy_cy=500.0,
-                    target_cy=det_lt.cy,
-                    frame_height=720,
-                )
+                out_lt = None
+                for _ in range(20):
+                    out_lt = eng.pd.compute(
+                        target_cx=det_lt.cx,
+                        current_area=det_lt.area,
+                        target_area=det_lt.area,
+                        frame_width=1280,
+                        joy_cx=1000.0,
+                        joy_cy=500.0,
+                        dt=0.03,
+                        left_joy_cx=280.0,
+                        left_joy_cy=500.0,
+                        target_cy=det_lt.cy,
+                        frame_height=720,
+                    )
+                assert out_lt is not None
                 self.assertLess(out_lt.err_x, 0.0)
                 self.assertLess(out_lt.err_y, 0.0)
                 self.assertLess(out_lt.roll_offset, 0.0)
@@ -971,19 +977,22 @@ class CenterLockTests(unittest.TestCase):
                     x2=900.0,
                     y2=550.0,
                 )
-                out_drift = eng.pd.compute(
-                    target_cx=det.cx,
-                    current_area=det.area,
-                    target_area=det.area,
-                    frame_width=1280,
-                    joy_cx=1000.0,
-                    joy_cy=500.0,
-                    dt=0.03,
-                    left_joy_cx=280.0,
-                    left_joy_cy=500.0,
-                    target_cy=det.cy,
-                    frame_height=720,
-                )
+                out_drift = None
+                for _ in range(10):
+                    out_drift = eng.pd.compute(
+                        target_cx=det.cx,
+                        current_area=det.area,
+                        target_area=det.area,
+                        frame_width=1280,
+                        joy_cx=1000.0,
+                        joy_cy=500.0,
+                        dt=0.03,
+                        left_joy_cx=280.0,
+                        left_joy_cy=500.0,
+                        target_cy=det.cy,
+                        frame_height=720,
+                    )
+                assert out_drift is not None
                 self.assertGreater(out_drift.err_x, 0.0)
                 self.assertGreater(out_drift.err_y, 0.0)
                 self.assertGreater(out_drift.p_yaw, 0.0)
@@ -1010,7 +1019,8 @@ class CenterLockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = AppConfig()
             cfg.calibration_profile_path = str(Path(tmp) / "cal.json")
-            cfg.blackbox_dir = str(Path(tmp) / "bb")
+            cfg.blackbox_logs_dir = str(Path(tmp) / "bb")
+            cfg.calibration_profile_path = str(Path(tmp) / "cal.json")
             cfg.blackbox_enabled = True
             cfg.ui_timer_interval_ms = 16
             cfg.circle_ramp_up_sec = 0.05
@@ -1023,7 +1033,6 @@ class CenterLockTests(unittest.TestCase):
 
             tr = _SpyTracker()
             tr.models_ready = True
-            tr.pilot_profile = None  # type: ignore[attr-defined]
             tr.set_pilot_capture_mode = lambda active: None  # type: ignore[attr-defined]
             tr.set_active_model_mode = lambda mode: None  # type: ignore[attr-defined]
             tr.target_area = 10000.0
@@ -1157,7 +1166,8 @@ class CenterLockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = AppConfig()
             cfg.calibration_profile_path = str(Path(tmp) / "cal.json")
-            cfg.blackbox_dir = str(Path(tmp) / "bb")
+            cfg.blackbox_logs_dir = str(Path(tmp) / "bb")
+            cfg.calibration_profile_path = str(Path(tmp) / "cal.json")
             cfg.blackbox_enabled = False
             adb = _SpyADB(dual_touch=True, dual_ok=True)
             adb.dual_calls = []  # type: ignore[attr-defined]
@@ -1167,7 +1177,6 @@ class CenterLockTests(unittest.TestCase):
 
             tr = _SpyTracker()
             tr.models_ready = True
-            tr.pilot_profile = None  # type: ignore[attr-defined]
             tr.set_pilot_capture_mode = lambda active: None  # type: ignore[attr-defined]
             tr.set_active_model_mode = lambda mode: None  # type: ignore[attr-defined]
             tr.target_area = 20000.0

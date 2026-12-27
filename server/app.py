@@ -25,6 +25,7 @@ from server.security import (
     build_security_headers,
     is_allowed_host,
     is_allowed_origin,
+    is_same_origin_request,
     verify_token,
 )
 from server.uploads import resolve_safe_upload_path, save_async_streamed_upload
@@ -33,6 +34,7 @@ from server.video import PreviewEncoder
 CONTROLLER_DISCONNECT_TIMEOUT_SEC: float = 1.5
 MAX_WS_MSG_BYTES: int = 65536
 MAX_EVENT_QUEUE_SIZE: int = 128
+MAX_VIDEO_CLIENTS: int = 4
 
 
 class _WSClientSlot:
@@ -243,9 +245,16 @@ def create_app(
         filtered_vals = {item["key"]: cur_vals.get(item["key"]) for item in visible}
         return JSONResponse({"schema": visible, "values": filtered_vals})
 
+    def _require_same_origin_post(request: Request) -> None:
+        _require_cookie(request)
+        origin = request.headers.get("origin")
+        host = request.headers.get("host")
+        if origin and not is_same_origin_request(origin, host, port, allow_lan=allow_lan):
+            raise HTTPException(status_code=403, detail="forbidden_origin")
+
     @app.post("/api/demo/upload")
     async def post_demo_upload(request: Request, filename: str = "") -> JSONResponse:
-        _require_cookie(request)
+        _require_same_origin_post(request)
         orig_name = filename or request.headers.get("x-filename", "")
         if not orig_name:
             raise HTTPException(status_code=400, detail="missing_filename")
@@ -277,7 +286,7 @@ def create_app(
 
     @app.post("/api/shutdown")
     async def post_shutdown(request: Request) -> JSONResponse:
-        _require_cookie(request)
+        _require_same_origin_post(request)
         await _broadcast_server_shutdown()
         await asyncio.sleep(0.15)
         engine.enqueue_command(Command(int(time.time() * 1000), "shutdown", {}))
@@ -285,7 +294,7 @@ def create_app(
 
     @app.post("/api/calibrate/auto")
     async def post_auto_calibrate(request: Request) -> JSONResponse:
-        _require_cookie(request)
+        _require_same_origin_post(request)
         if not hasattr(engine, "auto_calibrate_from_frame"):
             raise HTTPException(status_code=501, detail="not_supported")
         res = await asyncio.to_thread(engine.auto_calibrate_from_frame)
@@ -295,6 +304,8 @@ def create_app(
     @app.get("/video")
     async def get_video(request: Request) -> StreamingResponse:
         _require_cookie(request)
+        if preview.get_stats().get("clients", 0) >= MAX_VIDEO_CLIENTS:
+            raise HTTPException(status_code=429, detail="too_many_video_clients")
 
         async def _mjpeg_gen():
             preview.add_client()
@@ -380,7 +391,7 @@ def create_app(
                     # Drain queued events/acks immediately (<= 50 ms)
                     while not slot.event_queue.empty():
                         ev = slot.event_queue.get_nowait()
-                        await ws.send_text(json.dumps(ev))
+                        await asyncio.wait_for(ws.send_text(json.dumps(ev)), timeout=0.5)
                     now = time.monotonic()
                     if (now - last_state_push) >= (1.0 / 30.0):
                         last_state_push = now
@@ -391,15 +402,18 @@ def create_app(
                                 slot.dropped_states += cur_seq - slot.sent_state_seq - 1
                             slot.sent_state_seq = cur_seq
                             slot.sent_states += 1
-                            await ws.send_text(
-                                json.dumps(
-                                    {
-                                        "t": "state",
-                                        "schema_version": SCHEMA_VERSION,
-                                        "seq": cur_seq,
-                                        "d": snap,
-                                    }
-                                )
+                            await asyncio.wait_for(
+                                ws.send_text(
+                                    json.dumps(
+                                        {
+                                            "t": "state",
+                                            "schema_version": SCHEMA_VERSION,
+                                            "seq": cur_seq,
+                                            "d": snap,
+                                        }
+                                    )
+                                ),
+                                timeout=0.5,
                             )
                     if slot.is_controller and not disconnect_triggered:
                         if (now - slot.last_rx_ts) >= disconnect_timeout_sec:
@@ -410,8 +424,16 @@ def create_app(
                     await asyncio.sleep(0.008)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except (asyncio.TimeoutError, Exception) as exc:
                 print(f"[WEB-WS-ERR] sender_loop: {exc}")
+                if slot.is_controller and not disconnect_triggered:
+                    disconnect_triggered = True
+                    engine.on_controller_disconnected()
+                try:
+                    await ws.close(code=1001)
+                except Exception:
+                    pass
+                return
 
         sender_task = asyncio.create_task(_sender_loop())
         try:

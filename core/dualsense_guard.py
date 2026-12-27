@@ -70,49 +70,70 @@ class DualSenseGuard:
 
         self._init_pygame_and_joystick()
 
-    def _init_pygame_and_joystick(self) -> None:
-        """Initialize pygame (or optional evdev fallback) without failing when absent."""
-        if pygame is None:
-            if evdev is not None:
-                try:
-                    paths = evdev.list_devices()
-                except OSError:
-                    paths = []
-                ec = evdev.ecodes
-                axis_codes = (ec.ABS_X, ec.ABS_Y, ec.ABS_RX, ec.ABS_RY)
-                for path in paths:
-                    dev = None
-                    selected = False
+    def _try_init_evdev(self) -> bool:
+        """Probe Linux evdev interfaces for DualSense/Sony gamepads."""
+        if evdev is None:
+            return False
+        try:
+            paths = evdev.list_devices()
+        except OSError:
+            paths = []
+        ec = evdev.ecodes
+        axis_codes = (ec.ABS_X, ec.ABS_Y, ec.ABS_RX, ec.ABS_RY)
+        for path in paths:
+            dev = None
+            selected = False
+            try:
+                dev = evdev.InputDevice(path)
+                name = (dev.name or "").lower()
+                if (
+                    "motion" in name
+                    or "touchpad" in name
+                    or not any(label in name for label in ("dualsense", "wireless controller", "sony"))
+                ):
+                    continue
+                caps = dev.capabilities()
+
+                def codes(event_type: int) -> set[int]:
+                    return {
+                        item[0] if isinstance(item, tuple) else item
+                        for item in caps.get(event_type, [])
+                    }
+
+                if not set(axis_codes).issubset(codes(ec.EV_ABS)) or ec.BTN_EAST not in codes(ec.EV_KEY):
+                    continue
+                axis_info = {code: dev.absinfo(code) for code in axis_codes}
+                axes = [
+                    self._normalize_evdev_axis(axis_info[code].value, axis_info[code])
+                    for code in axis_codes
+                ]
+                self._evdev_absinfo = axis_info
+                self._evdev_axes = axes
+                self._evdev_device = dev
+                selected = True
+                with self._lock:
+                    self._connected = True
+                print(f"[DUALSENSE] evdev ile baglandi: {dev.name}")
+                return True
+            except Exception:
+                # One unavailable or malformed interface must not hide other devices.
+                continue
+            finally:
+                if dev is not None and not selected:
                     try:
-                        dev = evdev.InputDevice(path)
-                        name = (dev.name or "").lower()
-                        if ("motion" in name or "touchpad" in name or
-                                not any(label in name for label in ("dualsense", "wireless controller", "sony"))):
-                            continue
-                        caps = dev.capabilities()
-                        def codes(event_type: int) -> set[int]:
-                            return {item[0] if isinstance(item, tuple) else item for item in caps.get(event_type, [])}
-                        if not set(axis_codes).issubset(codes(ec.EV_ABS)) or ec.BTN_EAST not in codes(ec.EV_KEY):
-                            continue
-                        axis_info = {code: dev.absinfo(code) for code in axis_codes}
-                        axes = [self._normalize_evdev_axis(axis_info[code].value, axis_info[code]) for code in axis_codes]
-                        self._evdev_absinfo = axis_info
-                        self._evdev_axes = axes
-                        self._evdev_device = dev
-                        selected = True
-                        with self._lock:
-                            self._connected = True
-                        print(f"[DUALSENSE] evdev ile baglandi: {dev.name}")
-                        return
-                    except Exception:
-                        # One unavailable or malformed interface must not hide other devices.
-                        continue
-                    finally:
-                        if dev is not None and not selected:
-                            try:
-                                dev.close()
-                            except OSError:
-                                pass
+                        dev.close()
+                    except OSError:
+                        pass
+        return False
+
+    def _init_pygame_and_joystick(self) -> None:
+        """Initialize evdev (preferred on Linux) or pygame without failing when absent."""
+        if os.name == "posix" and os.sys.platform.startswith("linux") and evdev is not None:
+            if self._try_init_evdev():
+                return
+        if pygame is None:
+            if evdev is not None and self._try_init_evdev():
+                return
             self.joystick = None
             with self._lock:
                 self._connected = False
@@ -329,10 +350,27 @@ class DualSenseGuard:
             self._manual_was_active = False
             return (0.0, 0.0, 0.0, 0.0, False)
 
+    def _pygame_axis_indices(self, num_axes: int) -> Tuple[int, int, int, int]:
+        """Return (lx, ly, rx, ry) axis indices; avoid Linux DualSense ABS_Z (L2=-1.0) on axis 2."""
+        if (
+            os.sys.platform.startswith("linux")
+            and num_axes >= 5
+            and self.joystick is not None
+        ):
+            name = ""
+            if hasattr(self.joystick, "get_name"):
+                try:
+                    name = str(self.joystick.get_name() or "").lower()
+                except Exception:
+                    name = ""
+            if any(label in name for label in ("dualsense", "wireless controller", "sony")):
+                return (0, 1, 3, 4)
+        return self._ANALOG_AXES
+
     def poll(self) -> Tuple[float, float, float, float, bool]:
-        """Pump SDL2 events and read DualSense sticks on the Main Thread (33 ms)."""
+        """Pump evdev (Linux preferred) or SDL2 events on the Main Thread."""
         self._poll_counter += 1
-        if pygame is None:
+        if self._evdev_device is not None or pygame is None:
             return self._poll_evdev()
         try:
             pygame.event.pump()
@@ -372,9 +410,10 @@ class DualSenseGuard:
 
             if self.joystick is not None and self.joystick.get_init():
                 num_axes = self.joystick.get_numaxes()
+                axis_indices = self._pygame_axis_indices(num_axes)
                 raw = tuple(
                     self.joystick.get_axis(idx) if idx < num_axes else 0.0
-                    for idx in self._ANALOG_AXES
+                    for idx in axis_indices
                 )
                 override_fired, (lx, ly, rx, ry), is_manual = self.process_stick_sample(
                     (raw[0], raw[1], raw[2], raw[3])
@@ -414,9 +453,20 @@ class DualSenseGuard:
                             self._on_manual_sticks(0.0, 0.0, 0.0, 0.0, False)
                 return (lx, ly, rx, ry, is_manual)
         except Exception:
+            was_connected = self._connected
             with self._lock:
                 self._connected = False
+                self._latest_axes = (0.0, 0.0, 0.0, 0.0)
+                self._latest_manual_active = False
+                if was_connected:
+                    self._disconnect_pending = True
             self.joystick = None
+            self._override_latched = False
+            self._prev_estop_pressed = False
+            if self._manual_was_active:
+                self._manual_was_active = False
+                if self._on_manual_sticks is not None:
+                    self._on_manual_sticks(0.0, 0.0, 0.0, 0.0, False)
 
         return (0.0, 0.0, 0.0, 0.0, False)
 

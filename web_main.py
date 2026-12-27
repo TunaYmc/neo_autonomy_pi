@@ -188,12 +188,9 @@ def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
 
 def _signal_handler(_signum, _frame) -> None:  # noqa: ANN001
     if _ACTIVE_ENGINE is not None:
-        try:
-            _ACTIVE_ENGINE.request_emergency_stop()
-            _ACTIVE_ENGINE._shutdown_requested = True
-            _ACTIVE_ENGINE._stop_event.set()
-        except Exception:
-            pass
+        _ACTIVE_ENGINE._estop_flag.set()
+        _ACTIVE_ENGINE._shutdown_requested = True
+        _ACTIVE_ENGINE._stop_event.set()
 
 
 def _configure_pi_stream_defaults(cfg: AppConfig, headless: bool) -> None:

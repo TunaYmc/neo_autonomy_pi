@@ -165,7 +165,9 @@ def _detect_concentric_in_roi(
             break
 
     if outer_candidates is None:
-        return None
+        return _detect_dji_knob_fallback(
+            blurred, x_offset, y_offset, min_outer_r, max_outer_r, fw, fh
+        )
 
     best_score: Optional[float] = None
     best_match: Optional[Tuple[float, float, float, float, float]] = None

@@ -14,7 +14,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
 
 try:
     import cv2  # type: ignore
@@ -111,11 +111,6 @@ class BlackBoxSample:
     dynamic_conf_thresh: float = 0.25
     coast_taper: float = 0.0
     search_yaw_active: bool = False
-    rth_state: str = ""
-    rth_stop_reason: str = ""
-    rth_scan_step: int = 0
-    rth_fps: float = 0.0
-    pilot_hist_corr: float = 0.0
     proc_cpu_pct: float = 0.0
     proc_ram_mb: float = 0.0
     sys_ram_pct: float = 0.0
@@ -192,11 +187,6 @@ class BlackBoxRecorder:
         "dynamic_conf_thresh",
         "coast_taper",
         "search_yaw_active",
-        "rth_state",
-        "rth_stop_reason",
-        "rth_scan_step",
-        "rth_fps",
-        "pilot_hist_corr",
         "proc_cpu_pct",
         "proc_ram_mb",
         "sys_ram_pct",
@@ -237,29 +227,27 @@ class BlackBoxRecorder:
         self._pitch_signs: Deque[Tuple[float, int]] = deque(maxlen=64)
         self._incident_cooldowns: Dict[str, float] = {}
 
-        # Summary stats for flight_report.md
+        # Summary stats for flight_report.md (bounded to prevent Pi RAM growth)
+        self._max_summary_samples: int = 2000
+        self._max_incidents_per_session: int = 30
+        self._written_incidents_count: int = 0
         self._sample_count: int = 0
-        self._dt_samples: List[float] = []
-        self._inf_samples: List[float] = []
-        self._adb_samples: List[float] = []
-        self._age_samples: List[float] = []
+        self._dt_samples: Deque[float] = deque(maxlen=self._max_summary_samples)
+        self._inf_samples: Deque[float] = deque(maxlen=self._max_summary_samples)
+        self._adb_samples: Deque[float] = deque(maxlen=self._max_summary_samples)
+        self._age_samples: Deque[float] = deque(maxlen=self._max_summary_samples)
         self._max_dropped: int = 0
         self._thermal_history: List[str] = []
         self._saturation_frames: int = 0
         self._coast_frames: int = 0
         self._lost_frames: int = 0
-        self._jerk_samples: List[float] = []
+        self._jerk_samples: Deque[float] = deque(maxlen=self._max_summary_samples)
         self._jerk_exceed_count: int = 0
-        self._circle_err_dist_samples: List[float] = []
+        self._circle_err_dist_samples: Deque[float] = deque(maxlen=self._max_summary_samples)
         self._visual_fallback_sec: float = 0.0
-        self._rth_duration_sec: float = 0.0
-        self._rth_states_seen: List[str] = []
-        self._rth_max_scan_step: int = 0
-        self._rth_fps_samples: List[float] = []
-        self._rth_stop_reason: str = ""
-        self._proc_cpu_samples: List[float] = []
-        self._proc_ram_samples: List[float] = []
-        self._sys_ram_samples: List[float] = []
+        self._proc_cpu_samples: Deque[float] = deque(maxlen=self._max_summary_samples)
+        self._proc_ram_samples: Deque[float] = deque(maxlen=self._max_summary_samples)
+        self._sys_ram_samples: Deque[float] = deque(maxlen=self._max_summary_samples)
         self._incident_log: List[Dict[str, Any]] = []
 
     @property
@@ -288,28 +276,34 @@ class BlackBoxRecorder:
             session_dir = logs_root / f"flight_{stamp}_{suffix}"
             suffix += 1
 
-        incidents_dir = session_dir / "incidents"
-        incidents_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            incidents_dir = session_dir / "incidents"
+            incidents_dir.mkdir(parents=True, exist_ok=True)
 
-        self._session_dir = session_dir
-        self._incidents_dir = incidents_dir
-        self._csv_path = session_dir / "telemetry.csv"
-        self._csv_file = open(self._csv_path, "w", newline="", encoding="utf-8")
-        self._csv_writer = csv.writer(self._csv_file)
-        self._csv_writer.writerow(self.CSV_HEADERS)
-        self._csv_file.flush()
+            self._session_dir = session_dir
+            self._incidents_dir = incidents_dir
+            self._csv_path = session_dir / "telemetry.csv"
+            self._csv_file = open(self._csv_path, "w", newline="", encoding="utf-8")
+            self._csv_writer = csv.writer(self._csv_file)
+            self._csv_writer.writerow(self.CSV_HEADERS)
+            self._csv_file.flush()
 
-        self._session_start_mono = time.monotonic()
-        self._session_start_iso = datetime.now().isoformat(timespec="seconds")
-        self._session_meta = dict(session_meta or {})
-        self._session_meta.setdefault("started_at", self._session_start_iso)
-        self._session_meta.setdefault("platform", platform.system())
+            self._session_start_mono = time.monotonic()
+            self._session_start_iso = datetime.now().isoformat(timespec="seconds")
+            self._session_meta = dict(session_meta or {})
+            self._session_meta.setdefault("started_at", self._session_start_iso)
+            self._session_meta.setdefault("platform", platform.system())
 
-        meta_path = session_dir / "session_meta.json"
-        meta_path.write_text(
-            json.dumps(self._session_meta, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+            meta_path = session_dir / "session_meta.json"
+            meta_path.write_text(
+                json.dumps(self._session_meta, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"[BLACKBOX-ERR] Oturum acilamadi ({exc}); kayit devre disi.")
+            self._csv_file = None
+            self._csv_writer = None
+            return None
 
         # Reset state
         max_q = max(1, int(getattr(self.config, "blackbox_max_queue_size", 180)))
@@ -326,6 +320,7 @@ class BlackBoxRecorder:
         self._yaw_signs.clear()
         self._pitch_signs.clear()
 
+        self._written_incidents_count = 0
         self._sample_count = 0
         self._dt_samples.clear()
         self._inf_samples.clear()
@@ -340,11 +335,6 @@ class BlackBoxRecorder:
         self._jerk_exceed_count = 0
         self._circle_err_dist_samples.clear()
         self._visual_fallback_sec = 0.0
-        self._rth_duration_sec = 0.0
-        self._rth_states_seen.clear()
-        self._rth_max_scan_step = 0
-        self._rth_fps_samples.clear()
-        self._rth_stop_reason = ""
         self._proc_cpu_samples.clear()
         self._proc_ram_samples.clear()
         self._sys_ram_samples.clear()
@@ -520,15 +510,6 @@ class BlackBoxRecorder:
             self._circle_err_dist_samples.append(abs(sample.err_dist))
         if sample.track_state == "VISUAL_FALLBACK":
             self._visual_fallback_sec += max(0.0, sample.dt_ms) / 1000.0
-        if sample.rth_state:
-            self._rth_duration_sec += max(0.0, sample.dt_ms) / 1000.0
-            if sample.rth_state not in self._rth_states_seen:
-                self._rth_states_seen.append(sample.rth_state)
-            self._rth_max_scan_step = max(self._rth_max_scan_step, int(sample.rth_scan_step))
-            if sample.rth_fps > 0.0:
-                self._rth_fps_samples.append(sample.rth_fps)
-        if sample.rth_stop_reason:
-            self._rth_stop_reason = sample.rth_stop_reason
         self._max_dropped = max(self._max_dropped, sample.dropped_frames)
         if sample.saturated_axes:
             self._saturation_frames += 1
@@ -770,37 +751,47 @@ class BlackBoxRecorder:
     def _write_incident_to_disk(self, pending: _PendingIncident) -> None:
         if self._incidents_dir is None:
             return
-        dt_str = datetime.fromtimestamp(pending.trigger_ts_ms / 1000.0).strftime("%H%M%S_%f")[:-3]
-        folder = self._incidents_dir / f"{dt_str}_{pending.event_type}"
-        suffix = 1
-        while folder.exists():
-            folder = self._incidents_dir / f"{dt_str}_{pending.event_type}_{suffix}"
-            suffix += 1
-        folder.mkdir(parents=True, exist_ok=True)
+        if self._written_incidents_count >= self._max_incidents_per_session:
+            return
+        try:
+            dt_str = datetime.fromtimestamp(pending.trigger_ts_ms / 1000.0).strftime("%H%M%S_%f")[:-3]
+            folder = self._incidents_dir / f"{dt_str}_{pending.event_type}"
+            suffix = 1
+            while folder.exists():
+                folder = self._incidents_dir / f"{dt_str}_{pending.event_type}_{suffix}"
+                suffix += 1
+            folder.mkdir(parents=True, exist_ok=True)
 
-        all_frames = pending.pre_frames + pending.post_frames
-        for idx, (_fts, jpeg_bytes) in enumerate(all_frames):
-            (folder / f"frame_{idx:04d}.jpg").write_bytes(jpeg_bytes)
+            all_frames = pending.pre_frames + pending.post_frames
+            for idx, (_fts, jpeg_bytes) in enumerate(all_frames):
+                (folder / f"frame_{idx:04d}.jpg").write_bytes(jpeg_bytes)
 
-        meta = {
-            "event_type": pending.event_type,
-            "reason": pending.reason,
-            "trigger_timestamp_ms": pending.trigger_ts_ms,
-            "pre_frame_count": len(pending.pre_frames),
-            "post_frame_count": len(pending.post_frames),
-            "total_frames": len(all_frames),
-        }
-        (folder / "incident.json").write_text(
-            json.dumps(meta, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+            meta = {
+                "event_type": pending.event_type,
+                "reason": pending.reason,
+                "trigger_timestamp_ms": pending.trigger_ts_ms,
+                "pre_frame_count": len(pending.pre_frames),
+                "post_frame_count": len(pending.post_frames),
+                "total_frames": len(all_frames),
+            }
+            (folder / "incident.json").write_text(
+                json.dumps(meta, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            self._written_incidents_count += 1
+        except OSError as exc:
+            print(f"[BLACKBOX-ERR] Olay diske yazilamadi: {exc}")
 
     def _flush_csv_batch(self) -> None:
         if self._csv_writer is None or self._csv_file is None or not self._csv_batch:
             return
-        self._csv_writer.writerows(self._csv_batch)
-        self._csv_file.flush()
-        self._csv_batch.clear()
+        try:
+            self._csv_writer.writerows(self._csv_batch)
+            self._csv_file.flush()
+        except OSError as exc:
+            print(f"[BLACKBOX-ERR] CSV flush basarisiz: {exc}")
+        finally:
+            self._csv_batch.clear()
 
     def _sample_to_row(self, s: BlackBoxSample) -> List[Any]:
         return [
@@ -861,21 +852,16 @@ class BlackBoxRecorder:
             round(s.dynamic_conf_thresh, 3),
             round(s.coast_taper, 3),
             int(s.search_yaw_active),
-            s.rth_state,
-            s.rth_stop_reason,
-            int(s.rth_scan_step),
-            round(s.rth_fps, 2),
-            round(s.pilot_hist_corr, 4),
             round(s.proc_cpu_pct, 1),
             round(s.proc_ram_mb, 1),
             round(s.sys_ram_pct, 1),
         ]
 
     @staticmethod
-    def _stats(values: List[float]) -> Tuple[float, float, float]:
-        if not values:
-            return (0.0, 0.0, 0.0)
+    def _stats(values: Iterable[float]) -> Tuple[float, float, float]:
         ordered = sorted(values)
+        if not ordered:
+            return (0.0, 0.0, 0.0)
         avg = sum(ordered) / len(ordered)
         p95_idx = min(len(ordered) - 1, int(0.95 * (len(ordered) - 1)))
         return (avg, ordered[p95_idx], ordered[-1])
@@ -930,24 +916,6 @@ class BlackBoxRecorder:
                     "",
                 ]
             )
-        if self._rth_states_seen or self._rth_stop_reason:
-            rth_fps_avg = (
-                sum(self._rth_fps_samples) / len(self._rth_fps_samples)
-                if self._rth_fps_samples
-                else 0.0
-            )
-            lines.extend(
-                [
-                    "## Hibrit RTH Özeti",
-                    f"- **Süre:** {self._rth_duration_sec:.2f} sn",
-                    f"- **Durumlar:** {', '.join(self._rth_states_seen) if self._rth_states_seen else '-'}",
-                    f"- **Sonlanma Nedeni (`rth_stop_reason`):** {self._rth_stop_reason or '-'}",
-                    f"- **Taranan Adım Sayısı:** {self._rth_max_scan_step}",
-                    f"- **Ortalama `rth_fps`:** {rth_fps_avg:.1f} FPS",
-                    "- **Gizlilik Notu:** Kara kutu JPEG kareleri pilot görüntüsü içerebilir.",
-                    "",
-                ]
-            )
         lines.append(f"## Tetiklenen Olaylar ({len(self._incident_log)})")
         if not self._incident_log:
             lines.append("- Herhangi bir anomali veya manuel yer imi kaydedilmedi.")
@@ -959,5 +927,9 @@ class BlackBoxRecorder:
                 )
 
         report_path = self._session_dir / "flight_report.md"
-        report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return report_path
+        try:
+            report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return report_path
+        except OSError as exc:
+            print(f"[BLACKBOX-ERR] Ucus raporu yazilamadi: {exc}")
+            return None

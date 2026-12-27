@@ -38,12 +38,22 @@ const ws = new WSClient({
         store.setToast("warning", "Salt Okunur Sekme", "Kontrol başka bir aktif sekmede.");
       } else if (ack.reason === "roi_too_small") {
         store.setToast("warning", "ROI Çok Küçük", "Kutu kenarları en az 20 piksel olmalıdır.");
+      } else if (ack.reason === "critical_alert_active") {
+        store.setToast("warning", "Kritik Uyarı Aktif", "Önce kritik uyarıyı onaylayıp temizleyin.");
+      } else if (ack.reason === "critical_health_active") {
+        store.setToast("warning", "Kritik Sağlık Durumu", "Sistem sağlığı normale dönmeden takip başlatılamaz.");
+      } else if (ack.reason === "critical_condition_persists") {
+        store.setToast("warning", "Kritik Durum Devam Ediyor", "Sorun çözülmeden kritik kilit temizlenemez.");
       }
     }
   },
   onStatus: (status, rttMs) => store.setConnStatus(status, rttMs),
+  onReconnect: () => videoView.refresh(),
   onVersionMismatch: () => store.setVersionMismatch(),
   onServerShutdown: () => {
+    overlay.stop();
+    videoView.stop();
+    ws.close();
     const ov = document.getElementById("shutdownOverlay");
     if (ov) ov.hidden = false;
     try { window.close(); } catch (_e) {}
